@@ -160,7 +160,8 @@ async function openAICompatibleChat({ system, messages }, cfg, provider) {
     model: cfg.model,
     messages: [{ role: 'system', content: system }, ...messages.map(m => ({ role: m.role, content: m.content }))],
   };
-  if (provider === 'openai') body.response_format = { type: 'json_object' };
+  // OpenAI only accepts json_object mode when the prompt itself mentions JSON.
+  if (provider === 'openai' && /json/i.test(system)) body.response_format = { type: 'json_object' };
   const data = await doFetch(`${cfg.baseUrl}/chat/completions`, {
     method: 'POST', headers: oaHeaders(cfg), body: JSON.stringify(body),
   }, { provider });
