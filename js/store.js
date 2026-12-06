@@ -1,0 +1,122 @@
+// Persistence: localStorage-backed JSON store (settings, sessions, vocabulary, streak).
+const KEY = 'coach.v1';
+
+const DEFAULTS = {
+  settings: {
+    provider: 'anthropic',
+    apiKeys: {},          // per provider
+    baseUrls: {},         // per provider
+    models: {},           // per provider
+    level: 'intermediate',
+    name: '',
+    autoSpeak: true,
+    autoSend: true,
+    showArabic: true,
+    onboarded: false,
+  },
+  sessions: [],   // {id, scenarioId, title, emoji, startedAt, endedAt, messages:[], report}
+  vocab: [],      // {id, word, meaning, example, addedAt, due, interval, reps, ease, lapses}
+  streak: { current: 0, best: 0, lastDay: null },
+};
+
+let state = load();
+
+function load() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return structuredClone(DEFAULTS);
+    const parsed = JSON.parse(raw);
+    return {
+      ...structuredClone(DEFAULTS),
+      ...parsed,
+      settings: { ...DEFAULTS.settings, ...(parsed.settings || {}) },
+    };
+  } catch {
+    return structuredClone(DEFAULTS);
+  }
+}
+
+export function save() {
+  try {
+    // keep storage bounded
+    if (state.sessions.length > 80) state.sessions = state.sessions.slice(-80);
+    localStorage.setItem(KEY, JSON.stringify(state));
+  } catch (e) {
+    console.warn('save failed', e);
+  }
+}
+
+export const store = {
+  get settings() { return state.settings; },
+  setSettings(patch) { Object.assign(state.settings, patch); save(); },
+
+  get sessions() { return state.sessions; },
+  addSession(s) { state.sessions.push(s); save(); return s; },
+  updateSession(id, patch) {
+    const s = state.sessions.find(x => x.id === id);
+    if (s) { Object.assign(s, patch); save(); }
+    return s;
+  },
+  deleteSession(id) { state.sessions = state.sessions.filter(s => s.id !== id); save(); },
+  activeSession() { return state.sessions.find(s => !s.endedAt) || null; },
+
+  get vocab() { return state.vocab; },
+  addVocab(items) {
+    let added = 0;
+    for (const it of items) {
+      const w = (it.word || '').trim();
+      if (!w) continue;
+      if (state.vocab.some(v => v.word.toLowerCase() === w.toLowerCase())) continue;
+      state.vocab.push({
+        id: uid(), word: w, meaning: it.meaning || '', example: it.example || '',
+        addedAt: Date.now(), due: Date.now(), interval: 0, reps: 0, ease: 2.5, lapses: 0,
+      });
+      added++;
+    }
+    if (added) save();
+    return added;
+  },
+  updateVocab(id, patch) {
+    const v = state.vocab.find(x => x.id === id);
+    if (v) { Object.assign(v, patch); save(); }
+  },
+  deleteVocab(id) { state.vocab = state.vocab.filter(v => v.id !== id); save(); },
+  knownWords() { return state.vocab.map(v => v.word); },
+
+  get streak() { return state.streak; },
+  touchStreak() {
+    const today = dayKey(new Date());
+    const st = state.streak;
+    if (st.lastDay === today) return st;
+    const yesterday = dayKey(new Date(Date.now() - 86400000));
+    st.current = st.lastDay === yesterday ? st.current + 1 : 1;
+    st.best = Math.max(st.best, st.current);
+    st.lastDay = today;
+    save();
+    return st;
+  },
+  streakAlive() {
+    const st = state.streak;
+    const today = dayKey(new Date());
+    const yesterday = dayKey(new Date(Date.now() - 86400000));
+    return st.lastDay === today || st.lastDay === yesterday ? st.current : 0;
+  },
+  practicedToday() { return state.streak.lastDay === dayKey(new Date()); },
+
+  exportJSON() { return JSON.stringify(state, null, 2); },
+  importJSON(text) {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object') throw new Error('bad file');
+    state = { ...structuredClone(DEFAULTS), ...parsed, settings: { ...DEFAULTS.settings, ...(parsed.settings || {}) } };
+    save();
+  },
+  reset() { state = structuredClone(DEFAULTS); save(); },
+};
+
+export function dayKey(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function uid() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}

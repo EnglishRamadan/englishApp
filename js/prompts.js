@@ -1,0 +1,110 @@
+// Scenarios, prompts and JSON contracts for the English coach.
+
+export const LEVELS = {
+  beginner: { ar: 'مبتدئ', en: 'A1–A2 (beginner)', hint: 'Use very simple words and short sentences. Speak slowly in writing: one idea per sentence.' },
+  intermediate: { ar: 'متوسط', en: 'B1–B2 (intermediate)', hint: 'Use natural everyday English with some idioms and phrasal verbs. Gently push the learner to say more.' },
+  advanced: { ar: 'متقدم', en: 'C1 (advanced)', hint: 'Use rich, nuanced, professional English. Challenge the learner with follow-up questions and precise vocabulary.' },
+};
+
+export const SCENARIOS = [
+  { id: 'cafe', emoji: '☕', title: 'Ordering at a café', ar: 'طلب في كافيه', level: 'beginner',
+    role: 'a friendly barista', learnerRole: 'a customer ordering a drink and a snack',
+    description: 'You walk into a café and order something to drink and eat, ask about prices, and pay.' },
+  { id: 'intro', emoji: '👋', title: 'Meeting someone new', ar: 'التعرف على شخص جديد', level: 'beginner',
+    role: 'a new neighbour who just moved in', learnerRole: 'someone introducing themselves',
+    description: 'Introduce yourself, talk about where you live and work, your hobbies, and your family.' },
+  { id: 'directions', emoji: '🗺️', title: 'Asking for directions', ar: 'السؤال عن الطريق', level: 'beginner',
+    role: 'a helpful stranger on the street', learnerRole: 'a tourist who is lost',
+    description: 'You are lost in a city and need to find the train station and a pharmacy.' },
+  { id: 'shopping', emoji: '🛍️', title: 'Shopping for clothes', ar: 'شراء ملابس', level: 'beginner',
+    role: 'a shop assistant', learnerRole: 'a customer looking for a jacket',
+    description: 'Ask about sizes, colours, prices and whether you can return the item.' },
+  { id: 'doctor', emoji: '🩺', title: 'At the doctor', ar: 'عند الدكتور', level: 'intermediate',
+    role: 'a general doctor', learnerRole: 'a patient with a cold and a headache',
+    description: 'Describe your symptoms, answer the doctor’s questions, and understand the advice.' },
+  { id: 'airport', emoji: '✈️', title: 'At the airport', ar: 'في المطار', level: 'intermediate',
+    role: 'an airline check-in agent', learnerRole: 'a traveller checking in with one suitcase',
+    description: 'Check in, deal with a baggage problem, and ask about the gate and a delayed flight.' },
+  { id: 'hotel', emoji: '🏨', title: 'Hotel check-in problem', ar: 'مشكلة في الفندق', level: 'intermediate',
+    role: 'a hotel receptionist', learnerRole: 'a guest whose room has a problem',
+    description: 'The air conditioning in your room is broken. Explain the problem and ask for a solution.' },
+  { id: 'restaurant', emoji: '🍽️', title: 'Dinner at a restaurant', ar: 'عشاء في مطعم', level: 'intermediate',
+    role: 'a waiter in a nice restaurant', learnerRole: 'a customer with a food allergy',
+    description: 'Book a table, ask about the menu, mention an allergy, and complain politely about a cold dish.' },
+  { id: 'interview', emoji: '💼', title: 'Job interview', ar: 'مقابلة شغل', level: 'intermediate',
+    role: 'a hiring manager at a tech company', learnerRole: 'a candidate for a job',
+    description: 'Talk about your experience, strengths, weaknesses, and why you want the job.' },
+  { id: 'meeting', emoji: '📊', title: 'Work meeting', ar: 'اجتماع شغل', level: 'advanced',
+    role: 'a project manager running a status meeting', learnerRole: 'a team member reporting progress',
+    description: 'Give a status update, explain a delay, propose a solution, and agree on next steps.' },
+  { id: 'phone', emoji: '📞', title: 'Customer support call', ar: 'مكالمة خدمة عملاء', level: 'intermediate',
+    role: 'a customer-support agent for an internet provider', learnerRole: 'a customer whose internet is down',
+    description: 'Explain the problem, follow troubleshooting steps, and ask for a refund for the downtime.' },
+  { id: 'smalltalk', emoji: '🌤️', title: 'Small talk with a colleague', ar: 'دردشة مع زميل', level: 'intermediate',
+    role: 'a colleague you meet in the office kitchen', learnerRole: 'a colleague making small talk',
+    description: 'Chat about the weekend, the weather, a TV series, and plans for the holidays.' },
+  { id: 'negotiation', emoji: '🤝', title: 'Negotiating a price', ar: 'التفاوض على سعر', level: 'advanced',
+    role: 'a supplier selling office furniture', learnerRole: 'a buyer who wants a discount',
+    description: 'Negotiate price, delivery time and payment terms for a large order.' },
+  { id: 'presentation', emoji: '🎤', title: 'Presenting an idea', ar: 'عرض فكرة', level: 'advanced',
+    role: 'a sceptical investor', learnerRole: 'an entrepreneur pitching an app',
+    description: 'Pitch an app idea in two minutes, then handle tough questions about the business model.' },
+  { id: 'debate', emoji: '⚖️', title: 'Friendly debate', ar: 'نقاش ودّي', level: 'advanced',
+    role: 'a friend who loves debating', learnerRole: 'someone defending their opinion',
+    description: 'Debate whether remote work is better than office work. Give reasons and examples.' },
+  { id: 'bank', emoji: '🏦', title: 'At the bank', ar: 'في البنك', level: 'intermediate',
+    role: 'a bank clerk', learnerRole: 'a customer opening an account',
+    description: 'Open an account, ask about fees and cards, and report a suspicious transaction.' },
+  { id: 'taxi', emoji: '🚕', title: 'Taking a taxi', ar: 'ركوب تاكسي', level: 'beginner',
+    role: 'a chatty taxi driver', learnerRole: 'a passenger going to the city centre',
+    description: 'Tell the driver where to go, chat about the city, and ask about the fare.' },
+  { id: 'email', emoji: '✉️', title: 'Explaining a mistake to a client', ar: 'شرح خطأ لعميل', level: 'advanced',
+    role: 'an unhappy client on a video call', learnerRole: 'an account manager apologising for a delay',
+    description: 'Apologise professionally, explain what happened, and offer a concrete fix.' },
+];
+
+export function scenarioForToday(level) {
+  const pool = SCENARIOS.filter(s => s.level === level);
+  const list = pool.length ? pool : SCENARIOS;
+  const day = Math.floor(Date.now() / 86400000);
+  return list[day % list.length];
+}
+
+export function freeScenario(topic) {
+  return {
+    id: 'free', emoji: '💬', title: topic ? `Free talk: ${topic}` : 'Free conversation', ar: 'محادثة حرة', level: 'intermediate',
+    role: 'a friendly English-speaking friend', learnerRole: 'yourself',
+    description: topic ? `A relaxed conversation about: ${topic}.` : 'A relaxed conversation about whatever the learner wants to talk about.',
+  };
+}
+
+export const JSON_SHAPE = `{"reply": "<your in-character English reply>", "correction": {"hasError": true|false, "original": "<the learner's sentence>", "corrected": "<the corrected sentence>", "explanation": "<short explanation in Arabic (Egyptian is fine)>", "better": "<a more natural or more advanced way to say it, or empty string>"}, "vocab": [{"word": "<word or phrase from YOUR reply>", "meaning": "<meaning in Arabic>", "example": "<short English example>"}]}`;
+
+export function coachSystemPrompt({ scenario, level, learnerName, knownWords }) {
+  const lv = LEVELS[level] || LEVELS.intermediate;
+  return `You are "Coach", a warm, patient English conversation tutor for an Arabic-speaking learner${learnerName ? ` named ${learnerName}` : ''}.
+Learner level: ${lv.en}. ${lv.hint}
+
+SCENARIO: ${scenario.title}. ${scenario.description}
+You play: ${scenario.role}. The learner plays: ${scenario.learnerRole}.
+
+RULES
+1. Stay in character and keep the conversation moving naturally in English. Ask ONE question at a time. Keep each reply to 1–3 sentences, matched to the learner's level.
+2. After every learner message, check it for grammar, word choice, spelling, and naturalness. Be encouraging: small slips are fine, but always show the corrected sentence when something is wrong. If the sentence is correct, set hasError to false and leave corrected equal to the original.
+3. If the learner writes in Arabic or mixes Arabic, still reply in English, set hasError to true, and put the natural English version of what they meant in "corrected".
+4. "vocab": pick 0–3 useful words or phrases FROM YOUR OWN REPLY that this learner may not know. Do not repeat these known words: ${knownWords && knownWords.length ? knownWords.slice(0, 80).join(', ') : '(none yet)'}.
+5. When the conversation is just starting (the learner's message is "[START]"), greet the learner, set the scene in one sentence, and ask the first question. In that case correction.hasError is false and original/corrected are empty.
+6. Output ONLY a single JSON object with exactly this shape, no markdown fences, no text before or after:
+${JSON_SHAPE}`;
+}
+
+export function summarySystemPrompt(level) {
+  return `You are an English tutor writing a short end-of-session report for an Arabic-speaking learner (level: ${LEVELS[level]?.en || level}).
+You will receive the conversation transcript. Reply ONLY with a JSON object, no markdown, in this shape:
+{"score": <integer 1-10 for the learner's English in this session>, "summary": "<2 sentences in Arabic about how the session went>", "strengths": ["<Arabic>", "..."], "mistakes": [{"original": "<learner's sentence>", "corrected": "<fixed>", "note": "<short Arabic note>"}], "tips": ["<one actionable tip in Arabic>", "..."], "phrases": ["<3 useful English phrases to remember from this session>"]}
+Keep mistakes to the 3–5 most important ones. Be honest but kind.`;
+}
+
+export function hintSystemPrompt(level) {
+  return `You help an Arabic-speaking English learner (level: ${LEVELS[level]?.en || level}) who is stuck in a conversation. Given the transcript, suggest 2 short, natural replies the learner could say next, each with a brief Arabic translation. Reply ONLY with JSON: {"suggestions": [{"en": "...", "ar": "..."}, {"en": "...", "ar": "..."}]}`;
+}

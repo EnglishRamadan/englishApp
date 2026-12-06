@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <title>English Coach — مدرّب الإنجليزي</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="مدرّب محادثة إنجليزي يومي بالذكاء الاصطناعي — يصحح لك، يحفظ كلماتك، ويراجعها معاك.">
+  <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#2563eb" media="(prefers-color-scheme: light)">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="English Coach">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="app">
+
+    <!-- ========== HOME ========== -->
+    <section id="view-home" class="view">
+      <header class="topbar">
+        <div>
+          <div class="eyebrow" id="home-date"></div>
+          <h1 id="home-greeting">أهلاً 👋</h1>
+        </div>
+        <div class="streak" id="home-streak" title="سلسلة الأيام">🔥 <b>0</b></div>
+      </header>
+
+      <div class="card hero" id="today-card">
+        <div class="hero-emoji" id="today-emoji">☕</div>
+        <div class="hero-body">
+          <div class="eyebrow">محادثة النهاردة</div>
+          <h2 id="today-title">—</h2>
+          <p class="muted" id="today-desc"></p>
+          <div class="row gap">
+            <button class="btn primary" id="btn-start-today">ابدأ المحادثة</button>
+            <button class="btn ghost" id="btn-pick-scenario">سيناريو تاني</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="resume-card" hidden>
+        <div class="row between">
+          <div>
+            <div class="eyebrow">محادثة مفتوحة</div>
+            <b id="resume-title"></b>
+          </div>
+          <button class="btn small" id="btn-resume">كمّل</button>
+        </div>
+      </div>
+
+      <div class="stats">
+        <div class="stat"><b id="stat-sessions">0</b><span>محادثات</span></div>
+        <div class="stat"><b id="stat-words">0</b><span>كلمات</span></div>
+        <div class="stat" id="stat-due-wrap"><b id="stat-due">0</b><span>للمراجعة</span></div>
+      </div>
+
+      <div class="card">
+        <div class="eyebrow">محادثة حرة</div>
+        <div class="row gap">
+          <input id="free-topic" class="input" placeholder="عن إيه؟ (اختياري) مثلاً: football, my job...">
+          <button class="btn" id="btn-free">ابدأ</button>
+        </div>
+      </div>
+
+      <h3 class="section-title">آخر المحادثات</h3>
+      <div id="history-list" class="list"></div>
+    </section>
+
+    <!-- ========== SCENARIO PICKER ========== -->
+    <section id="view-scenarios" class="view" hidden>
+      <header class="topbar">
+        <button class="btn icon" data-nav="home" aria-label="رجوع">→</button>
+        <h1>اختار سيناريو</h1>
+      </header>
+      <div class="chips" id="scenario-filter">
+        <button class="chip active" data-level="all">الكل</button>
+        <button class="chip" data-level="beginner">مبتدئ</button>
+        <button class="chip" data-level="intermediate">متوسط</button>
+        <button class="chip" data-level="advanced">متقدم</button>
+      </div>
+      <div id="scenario-list" class="list"></div>
+    </section>
+
+    <!-- ========== CHAT ========== -->
+    <section id="view-chat" class="view chat-view" hidden>
+      <header class="topbar compact">
+        <button class="btn icon" data-nav="home" aria-label="رجوع">→</button>
+        <div class="grow">
+          <b id="chat-title">—</b>
+          <div class="eyebrow" id="chat-sub" style="text-align:start"></div>
+        </div>
+        <button class="btn small danger-ghost" id="btn-end">إنهاء</button>
+      </header>
+
+      <div id="messages" class="messages"></div>
+
+      <div id="hint-box" class="hint-box" hidden></div>
+
+      <div class="composer">
+        <div class="row gap">
+          <button class="btn icon" id="btn-hint" title="اقترح رد">💡</button>
+          <textarea id="chat-input" class="input grow" rows="1" placeholder="اكتب بالإنجليزي أو اضغط الميكروفون…" dir="ltr"></textarea>
+          <button class="btn icon mic" id="btn-mic" title="تكلم" aria-label="تكلم">🎙️</button>
+          <button class="btn icon primary" id="btn-send" aria-label="إرسال">➤</button>
+        </div>
+        <div class="status" id="chat-status"></div>
+      </div>
+    </section>
+
+    <!-- ========== REPORT ========== -->
+    <section id="view-report" class="view" hidden>
+      <header class="topbar">
+        <h1>تقرير الجلسة</h1>
+      </header>
+      <div id="report-body"></div>
+      <button class="btn primary block" data-nav="home">رجوع للرئيسية</button>
+    </section>
+
+    <!-- ========== VOCAB ========== -->
+    <section id="view-vocab" class="view" hidden>
+      <header class="topbar">
+        <h1>الكلمات</h1>
+        <span class="pill" id="vocab-count">0</span>
+      </header>
+      <div id="review-area"></div>
+      <h3 class="section-title">كل الكلمات</h3>
+      <input id="vocab-search" class="input" placeholder="بحث…">
+      <div id="vocab-list" class="list"></div>
+    </section>
+
+    <!-- ========== SETTINGS ========== -->
+    <section id="view-settings" class="view" hidden>
+      <header class="topbar">
+        <h1>الإعدادات</h1>
+      </header>
+
+      <div class="card">
+        <div class="eyebrow">الذكاء الاصطناعي</div>
+        <label class="field">
+          <span>المزوّد</span>
+          <select id="s-provider" class="input"></select>
+        </label>
+        <p class="muted small" id="s-provider-note"></p>
+
+        <label class="field" id="f-key">
+          <span>مفتاح الـ API</span>
+          <input id="s-key" class="input" type="password" dir="ltr" autocomplete="off" placeholder="sk-…">
+          <small class="muted" id="s-key-help"></small>
+        </label>
+
+        <label class="field" id="f-base">
+          <span>عنوان الخادم (Base URL)</span>
+          <input id="s-base" class="input" dir="ltr" autocomplete="off" placeholder="http://localhost:11434">
+          <small class="muted" id="s-base-help"></small>
+        </label>
+
+        <label class="field" id="f-model">
+          <span>الموديل</span>
+          <div class="row gap">
+            <input id="s-model" class="input grow" dir="ltr" list="model-list" autocomplete="off" placeholder="model name">
+            <button class="btn small" id="btn-models">تحميل القائمة</button>
+          </div>
+          <datalist id="model-list"></datalist>
+        </label>
+
+        <div class="row gap">
+          <button class="btn" id="btn-test">اختبار الاتصال</button>
+          <span class="muted small" id="test-result"></span>
+        </div>
+        <p class="muted small">المفتاح بيتخزن على جهازك بس (localStorage) وبيتبعت مباشرة للمزوّد. ماتستخدمش التطبيق على جهاز مشترك.</p>
+      </div>
+
+      <div class="card">
+        <div class="eyebrow">التعلّم</div>
+        <label class="field">
+          <span>اسمك (اختياري)</span>
+          <input id="s-name" class="input" placeholder="Mohamed">
+        </label>
+        <label class="field">
+          <span>مستواك</span>
+          <select id="s-level" class="input">
+            <option value="beginner">مبتدئ</option>
+            <option value="intermediate">متوسط</option>
+            <option value="advanced">متقدم</option>
+          </select>
+        </label>
+        <label class="toggle"><input type="checkbox" id="s-autospeak"><span>اقرأ ردود المدرّب بصوت</span></label>
+        <label class="toggle"><input type="checkbox" id="s-autosend"><span>ابعت الرسالة تلقائياً بعد ما أخلص كلام</span></label>
+        <label class="toggle"><input type="checkbox" id="s-showar"><span>اعرض الشرح بالعربي تحت التصحيح</span></label>
+      </div>
+
+      <div class="card">
+        <div class="eyebrow">البيانات</div>
+        <div class="row gap wrap">
+          <button class="btn" id="btn-export">نسخ نسخة احتياطية</button>
+          <label class="btn">استيراد نسخة <input type="file" id="file-import" accept="application/json" hidden></label>
+          <button class="btn danger-ghost" id="btn-reset">مسح كل البيانات</button>
+        </div>
+        <p class="muted small" id="data-status"></p>
+      </div>
+
+      <div class="card">
+        <div class="eyebrow">عن التطبيق</div>
+        <p class="muted small">English Coach — نسخة <span id="app-version"></span>. على أندرويد: Chrome → القائمة → "إضافة إلى الشاشة الرئيسية". على iPhone: Safari → مشاركة → "إضافة إلى الشاشة الرئيسية".</p>
+        <p class="muted small" id="env-note"></p>
+      </div>
+    </section>
+
+    <!-- ========== NAV ========== -->
+    <nav class="tabbar" id="tabbar">
+      <button data-nav="home" class="active"><span>🏠</span>الرئيسية</button>
+      <button data-nav="chat"><span>💬</span>المحادثة</button>
+      <button data-nav="vocab"><span>🧠</span>الكلمات <i class="badge" id="nav-due" hidden></i></button>
+      <button data-nav="settings"><span>⚙️</span>الإعدادات</button>
+    </nav>
+
+    <!-- modal -->
+    <div id="modal" class="modal" hidden>
+      <div class="modal-card">
+        <h3 id="modal-title"></h3>
+        <div id="modal-body"></div>
+        <div class="row gap end" id="modal-actions"></div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" hidden></div>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
