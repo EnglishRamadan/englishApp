@@ -109,7 +109,7 @@ textarea.input { resize: none; max-height: 120px; }
 .chip.active { background: var(--primary); color: #fff; border-color: transparent; }
 
 /* chat */
-.chat-view { display: flex; flex-direction: column; padding-bottom: calc(64px + var(--sab)); height: 100dvh; }
+.chat-view { display: flex; flex-direction: column; padding-bottom: calc(64px + var(--sab)); flex: none; height: 100vh; height: 100dvh; max-height: 100dvh; overflow: hidden; }
 .messages { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 0 12px; -webkit-overflow-scrolling: touch; }
 .msg { display: flex; flex-direction: column; max-width: 88%; }
 .msg.ai { align-self: flex-start; }
