@@ -4,7 +4,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -260,6 +260,7 @@ function setStatus(text, isErr = false) {
 async function sendToCoach(text, { hidden = false } = {}) {
   if (!session || busy) return;
   busy = true;
+  let resumeCall = false;
   const userMsg = { id: uid(), role: 'user', text, hidden };
   session.messages.push(userMsg);
   store.updateSession(session.id, { messages: session.messages });
@@ -297,7 +298,7 @@ async function sendToCoach(text, { hidden = false } = {}) {
     if (callMode) {
       setCallState('🔊 المدرّب بيتكلم…');
       await speech.speak(reply);
-      if (callMode) callListen();
+      resumeCall = true; // listening restarts in finally, once busy is cleared
     } else if (store.settings.autoSpeak && speech.canSpeak()) {
       speech.speak(reply, { onState: (st) => setStatus(st === 'speaking' ? '🔊 بيتكلم…' : '') });
     }
@@ -312,6 +313,7 @@ async function sendToCoach(text, { hidden = false } = {}) {
     if (callMode) { setCallState('⚠️ حصل خطأ، بسمعك تاني…'); setTimeout(() => { if (callMode) callListen(); }, 1500); }
   } finally {
     busy = false; $('#btn-send').disabled = false;
+    if (resumeCall && callMode) callListen();
   }
 }
 
@@ -450,14 +452,14 @@ async function callListen() {
       if (st === 'idle' && callMode && !gotFinal && !busy) {
         // silence or a dropped recognizer: listen again after a short pause
         callEmptyRounds++;
-        if (why === 'not_granted') { endCall('⚠️ مش مسموح بالميكروفون هنا.'); return; }
-        setCallState(callEmptyRounds >= 3 ? '🤫 مش سامعك… قرّب من الميكروفون' : '… لحظة');
-        setTimeout(() => { if (callMode && !busy && !speech.isListening()) callListen(); }, 600);
+        if (why === 'not_granted' || why === 'not-allowed' || why === 'service-not-allowed' || why === 'audio-capture') { endCall('⚠️ الميكروفون مش متاح: ' + why); setCallState('⚠️ الميكروفون مش متاح (' + why + ')'); return; }
+        const fatal = why === 'network' || why === 'language-not-supported';
+        if (fatal && callEmptyRounds >= 3) { endCall(); setCallState('⚠️ خطأ متكرر من محرك الكلام: ' + why); $('#call-bar').hidden = false; return; }
+        setCallState(callEmptyRounds >= 3 ? '🤫 مش سامعك… قرّب من الميكروفون (' + why + ')' : '… لحظة (' + why + ')');
+        setTimeout(() => { if (callMode && !busy && !speech.isListening()) callListen(); }, fatal ? 1500 : 600);
       }
     },
-    onError: (msg) => {
-      if (/مسموح|يدعم/.test(msg)) endCall('⚠️ ' + msg);
-    },
+    onError: (msg) => { $('#call-transcript').textContent = '⚠️ ' + msg; },
   });
 }
 
@@ -576,6 +578,7 @@ function renderSettings() {
   $('#s-autospeak').checked = s.autoSpeak; $('#s-autosend').checked = s.autoSend; $('#s-showar').checked = s.showArabic;
   $('#s-callmode').checked = !!s.callMode;
   $('#app-version').textContent = VERSION;
+  $('#mic-log').textContent = '';
   const env = [];
   env.push(window.__coachSample ? 'بيشتغل داخل تطبيق Claude (Claude المدمج متاح).' : 'بيشتغل كتطبيق ويب مستقل (PWA).');
   env.push(speech.canListen() ? 'الميكروفون: مدعوم.' : 'الميكروفون: المتصفح ده مش بيدعم التعرف على الكلام (جرّب Chrome).');
@@ -637,6 +640,23 @@ function bindSettings() {
   };
   $('#btn-reset').onclick = async () => { if (await confirmDialog('مسح كل البيانات', 'هيتمسح كل المحادثات والكلمات والإعدادات. متأكد؟')) { store.reset(); renderSettings(); toast('اتمسح كل حاجة'); } };
   $('#vocab-search').oninput = renderVocabList;
+  $('#btn-mic-test').onclick = async () => {
+    const log = $('#mic-log');
+    const lines = [];
+    const add = (t) => { lines.push(new Date().toLocaleTimeString('en-GB') + ' ' + t); log.textContent = lines.join('\n'); };
+    add(`engine: ${speech.engineName()} · secure: ${window.isSecureContext} · ua: ${navigator.userAgent.slice(0, 80)}`);
+    try {
+      const perm = navigator.permissions && await navigator.permissions.query({ name: 'microphone' });
+      if (perm) add('mic permission: ' + perm.state);
+    } catch {}
+    add('start() — اتكلم دلوقتي بالإنجليزي لمدة ثانيتين');
+    await speech.startListening({
+      onPartial: (t) => add('partial: ' + t),
+      onFinal: (t) => add('✅ final: ' + t),
+      onState: (st, why) => add('state: ' + st + (why ? ' (' + why + ')' : '')),
+      onError: (m) => add('❌ ' + m),
+    });
+  };
 }
 
 // ---------- boot ----------

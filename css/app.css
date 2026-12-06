@@ -184,4 +184,5 @@ textarea.input { resize: none; max-height: 120px; }
 .toast { position: fixed; bottom: calc(80px + var(--sab)); left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 999px; font-size: 14px; z-index: 60; box-shadow: var(--shadow); max-width: 90vw; }
 .toast[hidden] { display: none; }
 .center { text-align: center; }
+.log { background: var(--bg); border-radius: 10px; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; word-break: break-word; text-align: left; margin: 8px 0 0; min-height: 20px; max-height: 240px; overflow: auto; }
 .empty { text-align: center; color: var(--muted); padding: 24px 12px; }

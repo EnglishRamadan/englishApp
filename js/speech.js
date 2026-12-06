@@ -17,6 +17,8 @@ export function canSpeak() { return !!artifactTTS || ('speechSynthesis' in windo
 
 let rec = null;
 let listening = false;
+export let lastRecError = null;
+export function engineName() { return artifactDictation ? 'Claude dictation' : SR ? (window.SpeechRecognition ? 'SpeechRecognition' : 'webkitSpeechRecognition') : 'none'; }
 
 // start listening; callbacks: onPartial(text), onFinal(text), onState('listening'|'idle', reason)
 export async function startListening({ onPartial, onFinal, onState, onError }) {
@@ -45,12 +47,14 @@ export async function startListening({ onPartial, onFinal, onState, onError }) {
   }
   if (!SR) { onError?.('المتصفح ده مش بيدعم التعرف على الكلام. جرّب Chrome على أندرويد أو Safari على iOS.'); return; }
   rec = new SR();
+  const r = rec; // ignore late events from a recognizer that already ended
   rec.lang = 'en-US';
   rec.interimResults = true;
   rec.continuous = false;
   rec.maxAlternatives = 1;
   let finalText = '';
   rec.onresult = (ev) => {
+    if (r.__ended) return;
     let interim = '';
     for (let i = ev.resultIndex; i < ev.results.length; i++) {
       const r = ev.results[i];
@@ -59,17 +63,26 @@ export async function startListening({ onPartial, onFinal, onState, onError }) {
     }
     onPartial?.((finalText + ' ' + interim).trim());
   };
+  let lastError = null;
   rec.onerror = (ev) => {
-    if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') onError?.('لازم تسمح للتطبيق باستخدام الميكروفون.');
-    else if (ev.error === 'no-speech') onError?.('مسمعتش حاجة. جرّب تاني وتكلم أقرب للميكروفون.');
+    lastError = ev.error;
+    lastRecError = ev.error;
+    if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') onError?.('لازم تسمح للتطبيق باستخدام الميكروفون (اضغط على القفل جنب العنوان → الميكروفون → سماح).');
+    else if (ev.error === 'audio-capture') onError?.('مفيش ميكروفون متاح على الجهاز ده.');
+    else if (ev.error === 'network') onError?.('خدمة التعرف على الكلام مش قادرة توصل للإنترنت (network). جرّب شبكة تانية أو Chrome على الموبايل.');
+    else if (ev.error === 'language-not-supported') onError?.('اللغة الإنجليزية مش مدعومة في محرك الكلام هنا.');
+    else if (ev.error === 'no-speech') onError?.('مسمعتش حاجة. تكلم أقرب للميكروفون.');
     else if (ev.error !== 'aborted') onError?.('خطأ في الميكروفون: ' + ev.error);
   };
   rec.onstart = () => { listening = true; onState?.('listening'); };
   rec.onend = () => {
+    if (r.__ended) return;
+    r.__ended = true;
     listening = false;
-    onState?.('idle', 'stopped');
-    if (finalText.trim()) onFinal?.(finalText.trim());
-    rec = null;
+    if (rec === r) rec = null;
+    const text = finalText.trim();
+    if (text) onFinal?.(text);
+    onState?.('idle', text ? 'final' : (lastError || 'stopped'));
   };
   try { rec.start(); } catch (e) { listening = false; onError?.('تعذّر تشغيل الميكروفون.'); }
 }
