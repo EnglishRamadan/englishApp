@@ -58,6 +58,15 @@
         <div class="stat" id="stat-due-wrap"><b id="stat-due">0</b><span>للمراجعة</span></div>
       </div>
 
+      <div class="card item" id="mistakes-card" style="cursor:pointer">
+        <div class="em">🎯</div>
+        <div class="grow">
+          <div class="t">أخطائي المتكررة</div>
+          <div class="d" id="mistakes-card-sub">اعرف إيه اللي بيتكرر معاك وتمرّن عليه</div>
+        </div>
+        <div>←</div>
+      </div>
+
       <div class="card">
         <div class="eyebrow">محادثة حرة</div>
         <div class="row gap">
@@ -138,6 +147,29 @@
       <h3 class="section-title">كل الكلمات</h3>
       <input id="vocab-search" class="input" placeholder="بحث…">
       <div id="vocab-list" class="list"></div>
+    </section>
+
+    <!-- ========== MISTAKES ========== -->
+    <section id="view-mistakes" class="view" hidden>
+      <header class="topbar">
+        <button class="btn icon" data-nav="home" aria-label="رجوع">→</button>
+        <h1>الأخطاء المتكررة</h1>
+      </header>
+      <div class="stats">
+        <div class="stat"><b id="mk-total">0</b><span>أخطاء</span></div>
+        <div class="stat"><b id="mk-rate">0%</b><span>من جملك فيها خطأ</span></div>
+        <div class="stat"><b id="mk-trend">—</b><span>آخر 7 أيام</span></div>
+      </div>
+      <div class="row gap wrap" style="margin-bottom:12px">
+        <button class="btn primary" id="btn-analyze">🔍 حلّل الأنماط</button>
+        <button class="btn" id="btn-drill">✏️ تمرين على أخطائي</button>
+        <button class="btn small" id="btn-classify" hidden></button>
+      </div>
+      <div class="status" id="mk-status"></div>
+      <div id="mk-analysis"></div>
+      <div id="mk-drill"></div>
+      <h3 class="section-title">حسب نوع الخطأ</h3>
+      <div id="mk-categories" class="list"></div>
     </section>
 
     <!-- ========== COSTS ========== -->

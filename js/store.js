@@ -27,6 +27,7 @@ const DEFAULTS = {
   vocab: [],      // {id, word, meaning, example, addedAt, due, interval, reps, ease, lapses}
   streak: { current: 0, best: 0, lastDay: null },
   misc: { cost: 0, inputTokens: 0, outputTokens: 0, sttSeconds: 0, ttsChars: 0 }, // usage outside any session (tests, translations)
+  extra: {},      // small named blobs (e.g. the last mistakes analysis)
 };
 
 let state = load();
@@ -94,6 +95,8 @@ export const store = {
   knownWords() { return state.vocab.map(v => v.word); },
 
   get misc() { return state.misc; },
+  getExtra(k) { return (state.extra || {})[k]; },
+  setExtra(k, v) { state.extra = state.extra || {}; state.extra[k] = v; save(); },
   get streak() { return state.streak; },
   touchStreak() {
     const today = dayKey(new Date());

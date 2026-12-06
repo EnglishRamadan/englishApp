@@ -78,7 +78,25 @@ export function freeScenario(topic) {
   };
 }
 
-export const JSON_SHAPE = `{"reply": "<your in-character English reply>", "correction": {"hasError": true|false, "original": "<the learner's sentence>", "corrected": "<the corrected sentence>", "explanation": "<short explanation in Arabic (Egyptian is fine)>", "better": "<a more natural or more advanced way to say it, or empty string>"}, "vocab": [{"word": "<word or phrase from YOUR reply>", "meaning": "<meaning in Arabic>", "example": "<short English example>"}]}`;
+export const CATEGORIES = {
+  'verb-tense': 'أزمنة الأفعال',
+  'subject-verb': 'تطابق الفعل مع الفاعل',
+  'articles': 'أدوات التعريف (a / an / the)',
+  'prepositions': 'حروف الجر',
+  'word-order': 'ترتيب الكلمات',
+  'vocabulary': 'اختيار الكلمات',
+  'spelling': 'الإملاء',
+  'plural': 'الجمع والمفرد',
+  'questions': 'صياغة الأسئلة',
+  'pronouns': 'الضمائر',
+  'missing-words': 'كلمات ناقصة',
+  'arabic-interference': 'ترجمة حرفية من العربي',
+  'naturalness': 'صياغة غير طبيعية',
+  'other': 'أخرى',
+};
+export const CATEGORY_KEYS = Object.keys(CATEGORIES).join(' | ');
+
+export const JSON_SHAPE = `{"reply": "<your in-character English reply>", "correction": {"hasError": true|false, "original": "<the learner's sentence>", "corrected": "<the corrected sentence>", "explanation": "<short explanation in Arabic (Egyptian is fine)>", "better": "<a more natural or more advanced way to say it, or empty string>", "category": "<one of: ${CATEGORY_KEYS}; the MAIN error type, or empty when hasError is false>"}, "vocab": [{"word": "<word or phrase from YOUR reply>", "meaning": "<meaning in Arabic>", "example": "<short English example>"}]}`;
 
 export function coachSystemPrompt({ scenario, level, learnerName, knownWords }) {
   const lv = LEVELS[level] || LEVELS.intermediate;
@@ -107,4 +125,22 @@ Keep mistakes to the 3–5 most important ones. Be honest but kind.`;
 
 export function hintSystemPrompt(level) {
   return `You help an Arabic-speaking English learner (level: ${LEVELS[level]?.en || level}) who is stuck in a conversation. Given the transcript, suggest 2 short, natural replies the learner could say next, each with a brief Arabic translation. Reply ONLY with JSON: {"suggestions": [{"en": "...", "ar": "..."}, {"en": "...", "ar": "..."}]}`;
+}
+
+export function classifySystemPrompt() {
+  return `You classify an English learner's mistakes. For each item you receive {id, original, corrected}, pick the MAIN error type from: ${CATEGORY_KEYS}.
+Reply ONLY with JSON: {"items": [{"id": "<id>", "category": "<type>"}, ...]}`;
+}
+
+export function patternsSystemPrompt(level) {
+  return `You are an English tutor reviewing an Arabic-speaking learner's recurring mistakes (level: ${LEVELS[level]?.en || level}). You receive their mistakes grouped by type with real examples.
+Write a short, practical diagnosis in Arabic (Egyptian is fine). Reply ONLY with JSON:
+{"patterns": [{"title": "<pattern name in Arabic>", "rule": "<the rule in 1-2 Arabic sentences, with an English example>", "tip": "<a memorable trick in Arabic>"}], "focus": "<one sentence in Arabic: what to focus on this week>"}
+Give the 3 most important patterns, most frequent first.`;
+}
+
+export function exerciseSystemPrompt(level) {
+  return `You create a short practice drill for an Arabic-speaking English learner (level: ${LEVELS[level]?.en || level}) targeting their weak areas. You receive the error types and real examples of their mistakes.
+Write 5 NEW sentences (not copies of the examples) that each contain exactly one mistake of those types, in everyday contexts. Reply ONLY with JSON:
+{"items": [{"wrong": "<sentence with one mistake>", "correct": "<the corrected sentence>", "category": "<type>", "hint": "<short Arabic hint without giving the answer>", "explanation": "<short Arabic explanation of the fix>"}]}`;
 }

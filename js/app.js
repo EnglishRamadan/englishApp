@@ -1,11 +1,11 @@
-import { SCENARIOS, LEVELS, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt } from './prompts.js';
+import { SCENARIOS, LEVELS, CATEGORIES, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt } from './prompts.js';
 import { PROVIDERS, getProvider, providerList, extractJSON, ProviderError, lastUsage } from './providers.js';
 import { resolvePrices, emptyUsage, addChatUsage, addSttUsage, addTtsUsage, fmtUSD, fmtLocal, fmtDuration } from './costs.js';
 import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -57,6 +57,7 @@ function showView(name) {
   if (name === 'vocab') renderVocab();
   if (name === 'settings') renderSettings();
   if (name === 'costs') renderCosts();
+  if (name === 'mistakes') renderMistakes();
   if (name === 'chat') openChat();
   if (name === 'scenarios') renderScenarios();
 }
@@ -162,6 +163,9 @@ function renderHome() {
 
   const done = store.sessions.filter(x => x.endedAt);
   $('#stat-sessions').textContent = done.length;
+  const mk = allMistakes();
+  $('#mistakes-card').onclick = () => showView('mistakes');
+  $('#mistakes-card-sub').textContent = mk.length ? `${mk.length} خطأ متسجّل · أكتر نوع: ${topCategoryLabel(mk)}` : 'اعرف إيه اللي بيتكرر معاك وتمرّن عليه';
   $('#stat-words').textContent = store.vocab.length;
   const due = dueCards(store.vocab).length;
   $('#stat-due').textContent = due;
@@ -325,6 +329,7 @@ async function sendToCoach(text, { hidden = false } = {}) {
       corrected: data.correction.corrected || '',
       explanation: data.correction.explanation || '',
       better: data.correction.better || '',
+      category: CATEGORIES[data.correction.category] ? data.correction.category : '',
     } : null;
     const vocab = Array.isArray(data?.vocab) ? data.vocab.filter(v => v && v.word).slice(0, 3) : [];
     if (correction) { userMsg.correction = correction; }
@@ -605,6 +610,177 @@ function renderVocabList() {
       el('button', { class: 'del', title: 'حذف', onclick: () => { store.deleteVocab(v.id); renderVocab(); } }, '🗑️'),
     ]));
   }
+}
+
+// ---------- recurring mistakes ----------
+function allMistakes() {
+  const out = [];
+  for (const sess of store.sessions) {
+    for (const m of sess.messages || []) {
+      const c = m.correction;
+      if (m.role !== 'user' || m.hidden || !c || !c.hasError) continue;
+      if (!c.corrected || c.corrected.trim().toLowerCase() === (c.original || m.text).trim().toLowerCase()) continue;
+      out.push({ id: m.id, sessionId: sess.id, at: sess.startedAt, original: c.original || m.text, corrected: c.corrected, explanation: c.explanation || '', better: c.better || '', category: c.category || '' });
+    }
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
+function groupByCategory(list) {
+  const g = {};
+  for (const m of list) { const k = m.category || 'other'; (g[k] = g[k] || []).push(m); }
+  return Object.entries(g).sort((a, b) => b[1].length - a[1].length);
+}
+function topCategoryLabel(list) {
+  const g = groupByCategory(list.filter(m => m.category));
+  return g.length ? CATEGORIES[g[0][0]] : 'لسه بيتصنّف';
+}
+function setMkStatus(t, err = false) { const e = $('#mk-status'); e.textContent = t || ''; e.classList.toggle('err', err); }
+
+function renderMistakes() {
+  const all = allMistakes();
+  const userTurns = store.sessions.reduce((n, s) => n + (s.messages || []).filter(m => m.role === 'user' && !m.hidden).length, 0);
+  $('#mk-total').textContent = all.length;
+  $('#mk-rate').textContent = userTurns ? Math.round(all.length / userTurns * 100) + '%' : '0%';
+  const weekAgo = Date.now() - 7 * 86400000;
+  const recentTurns = store.sessions.filter(s => s.startedAt >= weekAgo).reduce((n, s) => n + (s.messages || []).filter(m => m.role === 'user' && !m.hidden).length, 0);
+  const recentErr = all.filter(m => m.at >= weekAgo).length;
+  const oldTurns = userTurns - recentTurns, oldErr = all.length - recentErr;
+  if (recentTurns && oldTurns) {
+    const r1 = recentErr / recentTurns, r0 = oldErr / oldTurns;
+    const d = Math.round((r1 - r0) * 100);
+    $('#mk-trend').textContent = d <= -3 ? `تحسّن ${-d}%` : d >= 3 ? `زيادة ${d}%` : 'ثابت';
+    $('#mk-trend').style.color = d <= -3 ? 'var(--accent)' : d >= 3 ? 'var(--danger)' : '';
+  } else { $('#mk-trend').textContent = recentTurns ? `${recentErr} خطأ` : '—'; $('#mk-trend').style.color = ''; }
+
+  const unclassified = all.filter(m => !m.category);
+  const cb = $('#btn-classify');
+  cb.hidden = !unclassified.length;
+  cb.textContent = `🏷️ صنّف الأخطاء القديمة (${unclassified.length})`;
+  cb.onclick = () => classifyOld(unclassified);
+  $('#btn-analyze').onclick = () => analyzePatterns(all);
+  $('#btn-drill').onclick = () => makeDrill(all);
+  $('#btn-analyze').disabled = $('#btn-drill').disabled = all.length < 3;
+  setMkStatus(all.length < 3 ? 'اعمل كام محادثة الأول عشان يكون في أخطاء كفاية للتحليل.' : '');
+
+  renderAnalysis(store.getExtra('mistakesAnalysis'));
+  if (!$('#mk-drill').dataset.keep) $('#mk-drill').innerHTML = '';
+
+  const wrap = $('#mk-categories'); wrap.innerHTML = '';
+  if (!all.length) { wrap.append(el('div', { class: 'empty', text: 'مفيش أخطاء متسجّلة لسه. كل تصحيح في المحادثات بيتجمّع هنا تلقائياً.' })); return; }
+  const groups = groupByCategory(all);
+  const max = groups[0][1].length;
+  for (const [k, items] of groups) {
+    const card = el('div', { class: 'cat' });
+    const head = el('div', { class: 'cat-head', onclick: () => card.classList.toggle('open') }, [
+      el('span', { class: 't', text: (k === 'other' && items.some(m => !m.category)) ? 'غير مصنّف / أخرى' : CATEGORIES[k] || k }),
+      el('span', { class: 'n', text: items.length }),
+    ]);
+    card.append(head);
+    card.append(el('div', { class: 'bar' }, [el('i', { style: `width:${Math.round(items.length / max * 100)}%;background:var(--primary)` })]));
+    const ex = el('div', { class: 'cat-examples' });
+    for (const m of items.slice(0, 12)) {
+      ex.append(el('div', { class: 'ex-item' }, [
+        el('div', { class: 'en' }, [el('span', { class: 'orig', text: m.original }), ' → ', el('span', { class: 'fix', text: m.corrected })]),
+        m.explanation ? el('div', { class: 'ar', text: m.explanation }) : null,
+      ]));
+    }
+    if (items.length > 12) ex.append(el('div', { class: 'muted small', text: `و ${items.length - 12} كمان…` }));
+    card.append(ex);
+    wrap.append(card);
+  }
+}
+
+function renderAnalysis(a) {
+  const box = $('#mk-analysis'); box.innerHTML = '';
+  if (!a) return;
+  const card = el('div', { class: 'card' });
+  card.append(el('div', { class: 'eyebrow', text: '🔍 تحليل الأنماط · ' + new Date(a.at).toLocaleDateString('ar-EG') }));
+  for (const p of a.patterns || []) card.append(el('div', { class: 'pattern' }, [el('b', { text: p.title }), el('div', { text: p.rule }), p.tip ? el('div', { class: 'tip', text: '💡 ' + p.tip }) : null]));
+  if (a.focus) card.append(el('p', {}, [el('b', { text: 'ركّز الأسبوع ده على: ' }), a.focus]));
+  box.append(card);
+}
+
+function mistakesPayload(all) {
+  const groups = groupByCategory(all);
+  return groups.map(([k, items]) => `${k} (${items.length}):\n` + items.slice(0, 8).map(m => `- "${m.original}" -> "${m.corrected}"`).join('\n')).join('\n\n');
+}
+
+async function classifyOld(items) {
+  const btn = $('#btn-classify'); btn.disabled = true; setMkStatus('بصنّف…');
+  try {
+    const batch = items.slice(0, 60);
+    const raw = await ask({ system: classifySystemPrompt(), messages: [{ role: 'user', content: JSON.stringify(batch.map(m => ({ id: m.id, original: m.original, corrected: m.corrected }))) }] });
+    const data = extractJSON(raw);
+    let n = 0;
+    for (const it of data?.items || []) {
+      if (!CATEGORIES[it.category]) continue;
+      const m = batch.find(x => x.id === it.id); if (!m) continue;
+      const sess = store.sessions.find(s => s.id === m.sessionId);
+      const msg = sess?.messages.find(x => x.id === m.id);
+      if (msg?.correction) { msg.correction.category = it.category; n++; store.updateSession(sess.id, { messages: sess.messages }); }
+    }
+    renderMistakes();
+    setMkStatus(`اتصنّف ${n} خطأ ✅`);
+  } catch (e) { setMkStatus('⚠️ ' + errText(e), true); }
+  finally { btn.disabled = false; }
+}
+
+async function analyzePatterns(all) {
+  const btn = $('#btn-analyze'); btn.disabled = true; setMkStatus('بحلّل أخطاءك…');
+  try {
+    const raw = await ask({ system: patternsSystemPrompt(store.settings.level), messages: [{ role: 'user', content: 'MISTAKES BY TYPE:\n' + mistakesPayload(all) + '\n\nWrite the diagnosis JSON now.' }] });
+    const data = extractJSON(raw);
+    if (!data?.patterns) throw new Error('رد غير متوقع من الموديل');
+    const a = { at: Date.now(), patterns: data.patterns.slice(0, 3), focus: data.focus || '' };
+    store.setExtra('mistakesAnalysis', a);
+    renderAnalysis(a); setMkStatus('');
+  } catch (e) { setMkStatus('⚠️ ' + errText(e), true); }
+  finally { btn.disabled = false; }
+}
+
+const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+async function makeDrill(all) {
+  const btn = $('#btn-drill'); btn.disabled = true; setMkStatus('بجهّز التمرين…');
+  const box = $('#mk-drill'); box.innerHTML = ''; box.dataset.keep = '1';
+  try {
+    const raw = await ask({ system: exerciseSystemPrompt(store.settings.level), messages: [{ role: 'user', content: 'MISTAKES BY TYPE:\n' + mistakesPayload(all) + '\n\nWrite the drill JSON now.' }] });
+    const data = extractJSON(raw);
+    const items = (data?.items || []).filter(i => i.wrong && i.correct).slice(0, 5);
+    if (!items.length) throw new Error('رد غير متوقع من الموديل');
+    const card = el('div', { class: 'card' });
+    card.append(el('div', { class: 'eyebrow', text: '✏️ صحّح الجمل دي (كل جملة فيها خطأ واحد)' }));
+    let score = 0, answered = 0;
+    const scoreLine = el('p', { class: 'muted small', text: '' });
+    for (const it of items) {
+      const item = el('div', { class: 'drill-item' });
+      const input = el('input', { class: 'input', dir: 'ltr', placeholder: 'اكتب الجملة الصح…' });
+      const res = el('div', { class: 'res' });
+      const check = () => {
+        if (res.dataset.done) return;
+        const ok = norm(input.value) === norm(it.correct);
+        res.dataset.done = '1'; answered++; if (ok) score++;
+        res.className = 'res ' + (ok ? 'ok' : 'bad');
+        res.innerHTML = '';
+        res.append(ok ? '✅ صح!' : '❌ الصح: ', ok ? '' : el('span', { dir: 'ltr', style: 'font-weight:700', text: it.correct }));
+        if (it.explanation) res.append(el('div', { class: 'muted small', text: it.explanation }));
+        scoreLine.textContent = `النتيجة: ${score} / ${answered}` + (answered === items.length ? (score === items.length ? ' 🎉 ممتاز!' : ' — راجع الشرح وجرّب تاني بكرة') : '');
+      };
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); check(); } });
+      item.append(
+        el('div', { class: 'wrong', text: it.wrong }),
+        el('div', { class: 'hint', text: `${CATEGORIES[it.category] || ''}${it.hint ? ' · ' + it.hint : ''}` }),
+        el('div', { class: 'row gap' }, [input, el('button', { class: 'btn small', onclick: check }, 'تحقق')]),
+        res,
+      );
+      card.append(item);
+    }
+    card.append(scoreLine);
+    card.append(el('button', { class: 'btn small', onclick: () => makeDrill(all) }, '🔄 تمرين جديد'));
+    box.append(card);
+    setMkStatus('');
+  } catch (e) { setMkStatus('⚠️ ' + errText(e), true); }
+  finally { btn.disabled = false; }
 }
 
 // ---------- costs ----------
