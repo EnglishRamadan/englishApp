@@ -203,6 +203,43 @@
       </div>
 
       <div class="card">
+        <div class="eyebrow">الصوت (الميكروفون والنطق)</div>
+        <label class="field">
+          <span>محرك الصوت</span>
+          <select id="s-voice-engine" class="input">
+            <option value="auto">تلقائي (سحابي على iPhone، المتصفح على الباقي)</option>
+            <option value="openai">سحابي — OpenAI (أدق وشغال على iPhone)</option>
+            <option value="browser">المتصفح (مجاني، Chrome على أندرويد/كمبيوتر)</option>
+          </select>
+        </label>
+        <p class="muted small" id="s-voice-note"></p>
+        <div id="voice-cloud-fields">
+          <label class="field">
+            <span>مفتاح OpenAI للصوت (لو فاضي هيستخدم مفتاح GPT اللي فوق)</span>
+            <input id="s-voice-key" class="input" type="password" dir="ltr" autocomplete="off" placeholder="sk-…">
+          </label>
+          <label class="field">
+            <span>عنوان الخادم (اختياري، لخدمة متوافقة مع OpenAI زي Groq)</span>
+            <input id="s-voice-base" class="input" dir="ltr" autocomplete="off" placeholder="https://api.openai.com/v1">
+          </label>
+          <div class="row gap">
+            <label class="field grow"><span>موديل التعرف على الكلام</span><input id="s-stt-model" class="input" dir="ltr" list="stt-list"></label>
+            <label class="field grow"><span>موديل النطق</span><input id="s-tts-model" class="input" dir="ltr" list="tts-list"></label>
+          </div>
+          <datalist id="stt-list"><option value="gpt-4o-mini-transcribe"><option value="gpt-4o-transcribe"><option value="whisper-1"><option value="whisper-large-v3-turbo"></datalist>
+          <datalist id="tts-list"><option value="gpt-4o-mini-tts"><option value="tts-1"><option value="tts-1-hd"></datalist>
+          <label class="field">
+            <span>الصوت</span>
+            <select id="s-tts-voice" class="input" dir="ltr">
+              <option>alloy</option><option>ash</option><option>ballad</option><option>coral</option><option>echo</option><option>fable</option><option>nova</option><option>onyx</option><option>sage</option><option>shimmer</option><option>verse</option>
+            </select>
+          </label>
+          <button class="btn small" id="btn-tts-test">🔊 جرّب الصوت</button>
+          <span class="muted small" id="tts-test-result"></span>
+        </div>
+      </div>
+
+      <div class="card">
         <div class="eyebrow">اختبار الميكروفون</div>
         <p class="muted small">لو المكالمة أو المايك مش بيستجيبوا، اضغط الزر واتكلم بالإنجليزي، وابعتلي اللي يظهر هنا.</p>
         <button class="btn" id="btn-mic-test">🎙️ اختبار الميكروفون</button>

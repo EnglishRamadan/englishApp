@@ -12,17 +12,18 @@ export async function initArtifactSpeech() {
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
 
-export function canListen() { return !!artifactDictation || !!SR; }
-export function canSpeak() { return !!artifactTTS || ('speechSynthesis' in window); }
+export function canListen() { return !!artifactDictation || !!cloudCfg || !!SR; }
+export function canSpeak() { return !!artifactTTS || !!cloudCfg || ('speechSynthesis' in window); }
 
 let rec = null;
 let listening = false;
 export let lastRecError = null;
-export function engineName() { return artifactDictation ? 'Claude dictation' : SR ? (window.SpeechRecognition ? 'SpeechRecognition' : 'webkitSpeechRecognition') : 'none'; }
+export function engineName() { return artifactDictation ? 'Claude dictation' : cloudCfg ? 'cloud (' + cloudCfg.baseUrl + ')' : SR ? (window.SpeechRecognition ? 'SpeechRecognition' : 'webkitSpeechRecognition') : 'none'; }
 
 // start listening; callbacks: onPartial(text), onFinal(text), onState('listening'|'idle', reason)
 export async function startListening({ onPartial, onFinal, onState, onError }) {
-  if (listening) return;
+  if (listening || cloudListening) return;
+  if (!artifactDictation && cloudCfg) return cloudStartListening({ onPartial, onFinal, onState, onError });
   if (artifactDictation) {
     const d = artifactDictation;
     if (!d.__wired) {
@@ -89,10 +90,11 @@ export async function startListening({ onPartial, onFinal, onState, onError }) {
 
 export async function stopListening() {
   if (artifactDictation) { try { await artifactDictation.stop(); } catch {} return; }
+  if (cloudCfg) { cloudStopListening(); return; }
   try { rec?.stop(); } catch {}
 }
 
-export function isListening() { return listening; }
+export function isListening() { return listening || cloudListening; }
 
 let currentUtterance = null;
 
@@ -107,6 +109,11 @@ function pickVoice() {
 export async function speak(text, { rate = 0.95, onState } = {}) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 1900);
   if (!clean) return;
+  if (!artifactTTS && cloudCfg) return cloudSpeak(clean, { rate: Math.max(0.8, Math.min(1.2, rate + 0.05)), onState });
+  return browserSpeak(clean, { rate, onState });
+}
+
+async function browserSpeak(clean, { rate = 0.95, onState } = {}) {
   if (artifactTTS) {
     try {
       onState?.('speaking');
@@ -140,10 +147,203 @@ export async function speak(text, { rate = 0.95, onState } = {}) {
 
 export function stopSpeaking() {
   if (artifactTTS) { try { artifactTTS.stop(); } catch {} return; }
+  if (cloudCfg) cloudStopSpeaking();
   try { speechSynthesis.cancel(); } catch {}
 }
 
 // warm the voice list (Chrome loads it async)
 if ('speechSynthesis' in window) {
   try { speechSynthesis.getVoices(); speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices(); } catch {}
+}
+
+// ======================================================================
+// Cloud voice engine (OpenAI-compatible /audio/transcriptions + /audio/speech).
+// Used when the browser engine is unavailable or unreliable (iOS home-screen apps),
+// or when the user picks it. Records with MediaRecorder, ends the turn on silence
+// (simple energy-based voice activity detection), transcribes, and plays TTS
+// through one <audio> element that is unlocked on a user gesture.
+// ======================================================================
+
+let cloudCfg = null;          // { baseUrl, apiKey, sttModel, ttsModel, voice }
+let audioEl = null;
+let audioCtx = null;
+let micStream = null;
+let recorder = null;
+let vadTimer = null;
+let cloudListening = false;
+
+export function configureCloud(cfg) {
+  cloudCfg = cfg && cfg.apiKey ? { ...cfg, baseUrl: (cfg.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '') } : null;
+}
+export function usingCloud() { return !artifactDictation && !!cloudCfg; }
+export function cloudReady() { return !!cloudCfg; }
+
+// Must be called synchronously inside a click/tap handler: iOS only lets audio start from a gesture.
+export function unlockAudio() {
+  try {
+    if (!audioEl) {
+      audioEl = new Audio();
+      audioEl.setAttribute('playsinline', '');
+      audioEl.preload = 'auto';
+    }
+    // a 0.1s silent wav unlocks playback for later programmatic play() calls
+    audioEl.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
+    audioEl.play().catch(() => {});
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC && !audioCtx) audioCtx = new AC();
+    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  } catch {}
+}
+
+async function getMic() {
+  if (micStream && micStream.getTracks().some(t => t.readyState === 'live')) return micStream;
+  micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  return micStream;
+}
+export function releaseMic() {
+  try { micStream?.getTracks().forEach(t => t.stop()); } catch {}
+  micStream = null;
+}
+
+function pickMime() {
+  const c = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/mpeg'];
+  for (const m of c) { try { if (window.MediaRecorder?.isTypeSupported?.(m)) return m; } catch {} }
+  return '';
+}
+function extFor(mime) {
+  if (/webm/.test(mime)) return 'webm';
+  if (/mp4|m4a|aac/.test(mime)) return 'mp4';
+  if (/ogg/.test(mime)) return 'ogg';
+  if (/mpeg|mp3/.test(mime)) return 'mp3';
+  return 'wav';
+}
+
+async function cloudStartListening({ onPartial, onFinal, onState, onError }) {
+  if (cloudListening) return;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { onError?.('المتصفح ده مش بيدعم تسجيل الصوت.'); onState?.('idle', 'audio-capture'); return; }
+  let stream;
+  try { stream = await getMic(); }
+  catch (e) {
+    const denied = /NotAllowed|Permission|denied/i.test(e?.name + e?.message);
+    onError?.(denied ? 'لازم تسمح للتطبيق باستخدام الميكروفون من إعدادات iOS → Safari (أو اسم التطبيق) → الميكروفون.' : 'مش قادر أفتح الميكروفون: ' + (e?.message || e));
+    onState?.('idle', denied ? 'not-allowed' : 'audio-capture');
+    return;
+  }
+  const mime = pickMime();
+  let rec;
+  try { rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream); }
+  catch (e) { onError?.('تعذّر بدء التسجيل: ' + (e?.message || e)); onState?.('idle', 'audio-capture'); return; }
+  recorder = rec;
+  const chunks = [];
+  rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+
+  // --- voice activity detection ---
+  let analyser = null, src = null, data = null;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC && !audioCtx) audioCtx = new AC();
+    if (audioCtx?.state === 'suspended') await audioCtx.resume().catch(() => {});
+    if (audioCtx) {
+      src = audioCtx.createMediaStreamSource(stream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 1024;
+      src.connect(analyser);
+      data = new Float32Array(analyser.fftSize);
+    }
+  } catch {}
+  const startedAt = Date.now();
+  let speechStarted = 0, lastVoice = 0, noise = 0.004, manualStop = false;
+  const SILENCE_MS = 1100, NO_SPEECH_MS = 8000, MAX_MS = 30000;
+
+  const finish = async () => {
+    clearInterval(vadTimer); vadTimer = null;
+    try { src?.disconnect(); } catch {}
+    cloudListening = false;
+    const dur = Date.now() - startedAt;
+    const blob = new Blob(chunks, { type: rec.mimeType || mime || 'audio/webm' });
+    const hadSpeech = speechStarted > 0 || (manualStop && dur > 600);
+    if (!hadSpeech || blob.size < 800) { onState?.('idle', 'no-speech'); return; }
+    onPartial?.('… بحوّل الكلام لنص');
+    try {
+      const text = await transcribe(blob, extFor(blob.type));
+      if (text) { onFinal?.(text); onState?.('idle', 'final'); }
+      else onState?.('idle', 'no-speech');
+    } catch (e) {
+      onError?.('خطأ في تحويل الكلام لنص: ' + (e?.message || e));
+      onState?.('idle', 'network');
+    }
+  };
+  rec.onstop = finish;
+  rec.onerror = (ev) => { onError?.('خطأ في التسجيل: ' + (ev?.error?.message || ev?.error || 'unknown')); };
+
+  rec.start(250);
+  cloudListening = true;
+  onState?.('listening');
+  rec.__stop = (manual) => { manualStop = !!manual; if (rec.state !== 'inactive') { try { rec.stop(); } catch {} } };
+
+  vadTimer = setInterval(() => {
+    const now = Date.now();
+    if (!analyser) { // no analyser available: rely on timeouts only
+      if (now - startedAt > 6000) { speechStarted = startedAt; rec.__stop(false); }
+      return;
+    }
+    analyser.getFloatTimeDomainData(data);
+    let sum = 0; for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+    const rms = Math.sqrt(sum / data.length);
+    if (!speechStarted) noise = noise * 0.95 + rms * 0.05; // adapt to room noise before speech
+    const threshold = Math.max(0.012, noise * 3.5);
+    if (rms > threshold) {
+      if (!speechStarted) speechStarted = now;
+      lastVoice = now;
+      onPartial?.('🎙️ ' + '▮'.repeat(Math.min(12, Math.round(rms * 120))));
+    }
+    if (speechStarted && now - lastVoice > SILENCE_MS) rec.__stop(false);
+    else if (!speechStarted && now - startedAt > NO_SPEECH_MS) rec.__stop(false);
+    else if (now - startedAt > MAX_MS) rec.__stop(false);
+  }, 60);
+}
+
+async function transcribe(blob, ext) {
+  const fd = new FormData();
+  fd.append('file', blob, `speech.${ext}`);
+  fd.append('model', cloudCfg.sttModel || 'gpt-4o-mini-transcribe');
+  fd.append('language', 'en');
+  fd.append('response_format', 'json');
+  fd.append('prompt', 'An English learner practising conversation.');
+  const res = await fetch(`${cloudCfg.baseUrl}/audio/transcriptions`, { method: 'POST', headers: { authorization: `Bearer ${cloudCfg.apiKey}` }, body: fd });
+  if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
+  const j = await res.json();
+  return (j.text || '').trim();
+}
+
+async function cloudSpeak(text, { rate = 1, onState } = {}) {
+  if (!audioEl) unlockAudio();
+  onState?.('speaking');
+  try {
+    const res = await fetch(`${cloudCfg.baseUrl}/audio/speech`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${cloudCfg.apiKey}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: cloudCfg.ttsModel || 'gpt-4o-mini-tts', voice: cloudCfg.voice || 'alloy', input: text, response_format: 'mp3', speed: rate }),
+    });
+    if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
+    const url = URL.createObjectURL(await res.blob());
+    await new Promise((resolve) => {
+      let done = false;
+      const end = () => { if (done) return; done = true; clearTimeout(guard); URL.revokeObjectURL(url); resolve(); };
+      audioEl.onended = end; audioEl.onerror = end; audioEl.onpause = () => { if (audioEl.ended || audioEl.currentTime === 0) end(); };
+      audioEl.src = url;
+      audioEl.play().catch(end);
+      const guard = setTimeout(end, 5000 + text.length * 90);
+    });
+  } catch (e) {
+    console.warn('cloud tts failed, falling back to browser voice', e);
+    if ('speechSynthesis' in window) await browserSpeak(text, { rate, onState });
+  } finally { onState?.('idle'); }
+}
+
+function cloudStopListening() {
+  if (recorder && recorder.state !== 'inactive') recorder.__stop?.(true);
+}
+function cloudStopSpeaking() {
+  try { if (audioEl) { audioEl.pause(); audioEl.currentTime = 0; } } catch {}
 }

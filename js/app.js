@@ -4,7 +4,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '1.1.1';
+const VERSION = '1.2.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -91,6 +91,25 @@ function errText(e) {
   return e?.message || String(e);
 }
 
+// ---------- voice engine ----------
+const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function voiceKey() { const s = store.settings; return (s.voiceKey || s.apiKeys.openai || '').trim(); }
+function applyVoiceConfig() {
+  const s = store.settings;
+  const hasBrowserSR = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+  let useCloud = false;
+  if (s.voiceEngine === 'openai') useCloud = true;
+  else if (s.voiceEngine === 'auto') useCloud = (IS_IOS || !hasBrowserSR) && !!voiceKey();
+  speech.configureCloud(useCloud ? { apiKey: voiceKey(), baseUrl: s.voiceBaseUrl, sttModel: s.sttModel, ttsModel: s.ttsModel, voice: s.ttsVoice } : null);
+}
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wakeLock && navigator.wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+    if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch {}
+}
+
 // ---------- home ----------
 function greeting() {
   const h = new Date().getHours();
@@ -168,6 +187,7 @@ let session = null;
 let busy = false;
 
 async function startSession(scenario) {
+  speech.unlockAudio();
   if (!providerReady()) {
     modal({ title: 'محتاج نضبط الذكاء الاصطناعي الأول', body: 'افتح الإعدادات واختار المزوّد (Claude أو GPT أو Ollama) وحط المفتاح أو عنوان الخادم.', actions: [{ label: 'الإعدادات', primary: true, onClick: () => showView('settings') }] });
     return;
@@ -413,7 +433,12 @@ function setCallState(text, listening = false) {
 
 function startCall() {
   if (!session || callMode) return;
-  if (!speech.canListen()) { toast('المتصفح ده مش بيدعم التعرف على الكلام. جرّب Chrome.', 4000); return; }
+  speech.unlockAudio();
+  if (!speech.canListen()) {
+    modal({ title: 'الميكروفون مش متاح هنا', body: IS_IOS ? 'على iPhone لازم تفعّل المحرك السحابي: الإعدادات ← الصوت ← "سحابي (OpenAI)" وحط مفتاح OpenAI.' : 'المتصفح ده مش بيدعم التعرف على الكلام. جرّب Chrome أو فعّل المحرك السحابي من الإعدادات.', actions: [{ label: 'إغلاق' }, { label: 'الإعدادات', primary: true, onClick: () => showView('settings') }] });
+    return;
+  }
+  keepAwake(true);
   callMode = true; callEmptyRounds = 0;
   $('#call-bar').hidden = false;
   $('#btn-call').classList.add('active');
@@ -431,6 +456,8 @@ async function endCall(reason) {
   $('#btn-call').classList.remove('active');
   speech.stopSpeaking();
   await speech.stopListening();
+  speech.releaseMic();
+  keepAwake(false);
   setStatus(reason || '');
 }
 
@@ -467,7 +494,9 @@ async function callListen() {
 let micState = 'idle';
 async function toggleMic() {
   if (busy) return;
-  if (micState === 'listening') { await speech.stopListening(); return; }
+  speech.unlockAudio();
+  if (micState === 'listening' || speech.isListening()) { await speech.stopListening(); return; }
+  if (!speech.canListen()) { startCall(); return; } // shows the explanation modal
   speech.stopSpeaking();
   const input = $('#chat-input');
   const before = input.value.trim();
@@ -489,7 +518,7 @@ async function toggleMic() {
 
 function bindChat() {
   const input = $('#chat-input');
-  const send = () => { const t = input.value.trim(); if (!t) return; input.value = ''; input.style.height = 'auto'; sendToCoach(t); };
+  const send = () => { const t = input.value.trim(); if (!t) return; speech.unlockAudio(); input.value = ''; input.style.height = 'auto'; sendToCoach(t); };
   $('#btn-send').onclick = send;
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
   input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 120) + 'px'; });
@@ -579,6 +608,16 @@ function renderSettings() {
   $('#s-callmode').checked = !!s.callMode;
   $('#app-version').textContent = VERSION;
   $('#mic-log').textContent = '';
+  $('#s-voice-engine').value = s.voiceEngine || 'auto';
+  $('#s-voice-key').value = s.voiceKey || ''; $('#s-voice-base').value = s.voiceBaseUrl || '';
+  $('#s-stt-model').value = s.sttModel || 'gpt-4o-mini-transcribe'; $('#s-tts-model').value = s.ttsModel || 'gpt-4o-mini-tts';
+  $('#s-tts-voice').value = s.ttsVoice || 'alloy';
+  $('#voice-cloud-fields').hidden = s.voiceEngine === 'browser';
+  applyVoiceConfig();
+  $('#s-voice-note').textContent = speech.usingCloud()
+    ? 'المحرك السحابي شغال: التسجيل بيتبعت لـ OpenAI (تكلفة بسيطة لكل دقيقة).'
+    : (IS_IOS ? '⚠️ على iPhone محرك المتصفح مش بيشتغل جوه التطبيق المثبّت. اختار "سحابي" وحط مفتاح OpenAI.' : 'محرك المتصفح شغال (مجاني).');
+  $('#tts-test-result').textContent = '';
   const env = [];
   env.push(window.__coachSample ? 'بيشتغل داخل تطبيق Claude (Claude المدمج متاح).' : 'بيشتغل كتطبيق ويب مستقل (PWA).');
   env.push(speech.canListen() ? 'الميكروفون: مدعوم.' : 'الميكروفون: المتصفح ده مش بيدعم التعرف على الكلام (جرّب Chrome).');
@@ -595,6 +634,18 @@ function bindSettings() {
   $('#s-autospeak').onchange = (e) => store.setSettings({ autoSpeak: e.target.checked });
   $('#s-autosend').onchange = (e) => store.setSettings({ autoSend: e.target.checked });
   $('#s-callmode').onchange = (e) => store.setSettings({ callMode: e.target.checked });
+  $('#s-voice-engine').onchange = (e) => { store.setSettings({ voiceEngine: e.target.value }); renderSettings(); };
+  $('#s-voice-key').oninput = (e) => { store.setSettings({ voiceKey: e.target.value.trim() }); applyVoiceConfig(); };
+  $('#s-voice-base').oninput = (e) => { store.setSettings({ voiceBaseUrl: e.target.value.trim() }); applyVoiceConfig(); };
+  $('#s-stt-model').oninput = (e) => { store.setSettings({ sttModel: e.target.value.trim() }); applyVoiceConfig(); };
+  $('#s-tts-model').oninput = (e) => { store.setSettings({ ttsModel: e.target.value.trim() }); applyVoiceConfig(); };
+  $('#s-tts-voice').onchange = (e) => { store.setSettings({ ttsVoice: e.target.value }); applyVoiceConfig(); };
+  $('#btn-tts-test').onclick = async () => {
+    speech.unlockAudio(); applyVoiceConfig();
+    const r = $('#tts-test-result'); r.textContent = 'بيحمّل الصوت…';
+    try { await speech.speak('Hello! Your English coach is ready. Let us practise together.', { onState: (st) => { if (st === 'speaking') r.textContent = '🔊 بيتكلم…'; } }); r.textContent = '✅ تمام'; }
+    catch (e) { r.textContent = '⚠️ ' + (e?.message || e); }
+  };
   $('#s-showar').onchange = (e) => store.setSettings({ showArabic: e.target.checked });
   $('#btn-models').onclick = async () => {
     const btn = $('#btn-models'); btn.disabled = true; $('#test-result').textContent = 'بحمّل…';
@@ -641,6 +692,7 @@ function bindSettings() {
   $('#btn-reset').onclick = async () => { if (await confirmDialog('مسح كل البيانات', 'هيتمسح كل المحادثات والكلمات والإعدادات. متأكد؟')) { store.reset(); renderSettings(); toast('اتمسح كل حاجة'); } };
   $('#vocab-search').oninput = renderVocabList;
   $('#btn-mic-test').onclick = async () => {
+    speech.unlockAudio(); applyVoiceConfig();
     const log = $('#mic-log');
     const lines = [];
     const add = (t) => { lines.push(new Date().toLocaleTimeString('en-GB') + ' ' + t); log.textContent = lines.join('\n'); };
@@ -679,6 +731,7 @@ async function boot() {
     } catch {}
     await speech.initArtifactSpeech();
   }
+  applyVoiceConfig();
   if (!store.settings.onboarded) {
     store.setSettings({ onboarded: true });
     if (!providerReady()) modal({ title: 'أهلاً بيك في English Coach 👋', body: 'هتعمل محادثة يومية بالإنجليزي والمدرّب يصححلك ويحفظلك الكلمات الجديدة. الخطوة الأولى: اختار مزوّد الذكاء الاصطناعي من الإعدادات.', actions: [{ label: 'بعدين' }, { label: 'الإعدادات', primary: true, onClick: () => showView('settings') }] });

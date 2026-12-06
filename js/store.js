@@ -12,6 +12,12 @@ const DEFAULTS = {
     autoSpeak: true,
     autoSend: true,
     callMode: false,
+    voiceEngine: 'auto',   // auto | browser | openai
+    voiceKey: '',
+    voiceBaseUrl: '',
+    sttModel: 'gpt-4o-mini-transcribe',
+    ttsModel: 'gpt-4o-mini-tts',
+    ttsVoice: 'alloy',
     showArabic: true,
     onboarded: false,
   },
