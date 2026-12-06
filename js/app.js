@@ -1,11 +1,11 @@
-import { SCENARIOS, LEVELS, CATEGORIES, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt } from './prompts.js';
+import { SCENARIOS, LEVELS, CATEGORIES, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt } from './prompts.js';
 import { PROVIDERS, getProvider, providerList, extractJSON, ProviderError, lastUsage } from './providers.js';
 import { resolvePrices, emptyUsage, addChatUsage, addSttUsage, addTtsUsage, fmtUSD, fmtLocal, fmtDuration } from './costs.js';
 import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '1.4.0';
+const VERSION = '2.0.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -126,6 +126,7 @@ function applyVoiceConfig() {
   if (s.voiceEngine === 'openai') useCloud = true;
   else if (s.voiceEngine === 'auto') useCloud = (IS_IOS || !hasBrowserSR) && !!voiceKey();
   speech.configureCloud(useCloud ? { apiKey: voiceKey(), baseUrl: s.voiceBaseUrl, sttModel: s.sttModel, ttsModel: s.ttsModel, voice: s.ttsVoice } : null);
+  speech.setVadOptions({ sensitivity: s.micSensitivity || 'normal', silenceMs: Number(s.silenceMs) || 1100 });
 }
 let wakeLock = null;
 async function keepAwake(on) {
@@ -156,6 +157,11 @@ function renderHome() {
   $('#btn-pick-scenario').onclick = () => showView('scenarios');
   $('#btn-free').onclick = () => startSession(freeScenario($('#free-topic').value.trim()));
   $('#btn-start-today').textContent = store.practicedToday() ? 'محادثة كمان 💪' : 'ابدأ المحادثة';
+  $$('#drive-minutes .chip').forEach(c => { c.classList.toggle('active', (c.dataset.min || '') === String(store.settings.defaultMinutes || '')); c.onclick = () => { store.setSettings({ defaultMinutes: c.dataset.min }); renderHome(); }; });
+  $('#btn-drive').onclick = () => startDrive(Number(store.settings.defaultMinutes) || null);
+  $('#btn-listen').onclick = () => startListening($('#free-topic').value.trim());
+  $('#btn-shadow').onclick = startShadow;
+  $('#btn-vocab-voice').onclick = startVocabVoice;
 
   const active = store.activeSession();
   $('#resume-card').hidden = !active;
@@ -214,7 +220,7 @@ function renderScenarios() {
 let session = null;
 let busy = false;
 
-async function startSession(scenario) {
+async function startSession(scenario, { drive = false, minutes = null, quiet = false, extra = {}, briefing = true } = {}) {
   speech.unlockAudio();
   if (!providerReady()) {
     modal({ title: 'محتاج نضبط الذكاء الاصطناعي الأول', body: 'افتح الإعدادات واختار المزوّد (Claude أو GPT أو Ollama) وحط المفتاح أو عنوان الخادم.', actions: [{ label: 'الإعدادات', primary: true, onClick: () => showView('settings') }] });
@@ -222,17 +228,49 @@ async function startSession(scenario) {
   }
   const active = store.activeSession();
   if (active) {
-    const ok = await confirmDialog('في محادثة مفتوحة', 'تحب تقفل المحادثة الحالية وتبدأ واحدة جديدة؟');
-    if (!ok) return;
+    if (!quiet) { const ok = await confirmDialog('في محادثة مفتوحة', 'تحب تقفل المحادثة الحالية وتبدأ واحدة جديدة؟'); if (!ok) return; }
     await endSession(active, { silent: true });
   }
+  const mins = minutes ?? (Number(store.settings.defaultMinutes) || null);
   session = store.addSession({
-    id: uid(), scenarioId: scenario.id, scenario, title: scenario.title, emoji: scenario.emoji,
+    id: uid(), scenarioId: scenario.id, scenario, title: scenario.title, emoji: scenario.emoji, mode: scenario.mode || 'scenario',
     startedAt: Date.now(), endedAt: null, messages: [], report: null, usage: emptyUsage(),
+    plannedMin: mins, focus: weeklyFocus(), ...extra,
   });
   showView('chat');
+  if (drive) showDrive();
+  if (session.mode === 'shadow') { await shadowPrepare(); return; }
+  if (drive && briefing && store.settings.briefing) await speakBriefing();
   await sendToCoach('[START]', { hidden: true });
-  if (store.settings.callMode && session && speech.canListen()) startCall();
+  if (!session) return;
+  if (drive || (store.settings.callMode && speech.canListen())) startCall();
+}
+
+// Which error type to focus on: the most frequent category in the last 7 days (or overall).
+function weeklyFocus() {
+  const all = allMistakes().filter(m => m.category);
+  const recent = all.filter(m => m.at >= Date.now() - 7 * 86400000);
+  const g = groupByCategory(recent.length >= 2 ? recent : all);
+  return g.length && g[0][1].length >= 2 ? g[0][0] : '';
+}
+const FOCUS_EN = { 'verb-tense': 'verb tenses', 'subject-verb': 'subject-verb agreement', articles: 'articles (a, an, the)', prepositions: 'prepositions', 'word-order': 'word order', vocabulary: 'word choice', spelling: 'spelling', plural: 'singular and plural', questions: 'forming questions', pronouns: 'pronouns', 'missing-words': 'missing words', 'arabic-interference': 'literal translation from Arabic', naturalness: 'natural phrasing', pronunciation: 'pronunciation', other: 'general accuracy' };
+
+function systemFor(sess) {
+  const s = store.settings;
+  const spoken = callMode && effectiveCorrectionMode() === 'spoken';
+  if (sess.mode === 'listen') return listeningSystemPrompt({ level: s.level, topic: sess.scenario.topic, learnerName: s.name });
+  if (sess.mode === 'vocab') return vocabQuizSystemPrompt({ level: s.level, words: sess.quizWords || [], learnerName: s.name });
+  let timing = '';
+  if (sess.plannedMin) {
+    const elapsed = Math.floor((Date.now() - sess.startedAt) / 60000);
+    const left = sess.plannedMin - elapsed;
+    timing = `the session is planned for ${sess.plannedMin} minutes; ${elapsed} have passed. ` + (left <= 0 ? 'Time is up: say a warm goodbye now, in one or two sentences, and do not ask another question.' : left <= 2 ? 'Start wrapping up naturally.' : 'Keep the conversation going.');
+  }
+  return coachSystemPrompt({ scenario: sess.scenario, level: s.level, learnerName: s.name, knownWords: store.knownWords(), focus: sess.focus ? FOCUS_EN[sess.focus] : '', timing, spokenCorrections: spoken });
+}
+function effectiveCorrectionMode() {
+  const m = store.settings.correctionMode || 'screen';
+  return driveMode && m === 'screen' ? 'spoken' : m;
 }
 
 function openChat() {
@@ -308,7 +346,7 @@ function setStatus(text, isErr = false) {
 async function sendToCoach(text, { hidden = false } = {}) {
   if (!session || busy) return;
   busy = true;
-  let resumeCall = false;
+  let resumeCall = false, finishAfterReply = false;
   const userMsg = { id: uid(), role: 'user', text, hidden };
   session.messages.push(userMsg);
   store.updateSession(session.id, { messages: session.messages });
@@ -319,7 +357,7 @@ async function sendToCoach(text, { hidden = false } = {}) {
   $('#btn-send').disabled = true;
   setStatus('');
   try {
-    const system = coachSystemPrompt({ scenario: session.scenario, level: store.settings.level, learnerName: store.settings.name, knownWords: store.knownWords() });
+    const system = systemFor(session);
     const raw = await ask({ system, messages: apiMessages(session) });
     const data = extractJSON(raw);
     const reply = (data?.reply || (data ? '' : raw) || '').trim() || '…';
@@ -336,8 +374,15 @@ async function sendToCoach(text, { hidden = false } = {}) {
     const aiMsg = { id: uid(), role: 'assistant', text: reply, raw: data ? JSON.stringify(data) : raw, vocab };
     session.messages.push(aiMsg);
     if (vocab.length) store.addVocab(vocab);
-    store.updateSession(session.id, { messages: session.messages });
+    // vocabulary quiz: apply the coach's verdict to spaced repetition
+    if (session.mode === 'vocab' && data?.grade?.word && data.grade.result) {
+      const card = store.vocab.find(v => v.word.toLowerCase() === String(data.grade.word).toLowerCase());
+      if (card) { store.updateVocab(card.id, schedule(card, data.grade.result === 'correct' ? 2 : 0)); session.quizResults = session.quizResults || []; session.quizResults.push(data.grade.result); }
+    }
+    const finished = (session.mode === 'vocab' && data?.done === true) || (session.plannedMin && Date.now() - session.startedAt >= session.plannedMin * 60000 && !hidden);
+    store.updateSession(session.id, { messages: session.messages, quizResults: session.quizResults });
     typing.remove();
+    lastCoachText = reply; $('#drive-coach').textContent = reply;
     // re-render the user's bubble with its correction
     const old = $(`.msg[data-id="${userMsg.id}"]`); if (old) old.remove();
     renderMessage(userMsg);
@@ -346,10 +391,12 @@ async function sendToCoach(text, { hidden = false } = {}) {
     updateDueBadge();
     if (callMode) {
       setCallState('🔊 المدرّب بيتكلم…');
-      await speech.speak(reply);
-      resumeCall = true; // listening restarts in finally, once busy is cleared
+      const interrupted = await speech.speak(reply, { rate: store.settings.ttsRate, bargeIn: !!store.settings.bargeIn });
+      if (interrupted) setCallState('👂 سمعتك…');
+      if (finished) { finishAfterReply = true; } else resumeCall = true; // listening restarts in finally, once busy is cleared
     } else if (store.settings.autoSpeak && speech.canSpeak()) {
-      speech.speak(reply, { onState: (st) => setStatus(st === 'speaking' ? '🔊 بيتكلم…' : '') });
+      speech.speak(reply, { rate: store.settings.ttsRate, onState: (st) => setStatus(st === 'speaking' ? '🔊 بيتكلم…' : '') });
+      if (finished) finishAfterReply = true;
     }
   } catch (e) {
     typing.remove();
@@ -362,9 +409,11 @@ async function sendToCoach(text, { hidden = false } = {}) {
     if (callMode) { setCallState('⚠️ حصل خطأ، بسمعك تاني…'); setTimeout(() => { if (callMode) callListen(); }, 1500); }
   } finally {
     busy = false; $('#btn-send').disabled = false;
-    if (resumeCall && callMode) callListen();
+    if (finishAfterReply) endSession();
+    else if (resumeCall && callMode) callListen();
   }
 }
+let lastCoachText = '';
 
 async function translate(m) {
   try {
@@ -405,22 +454,50 @@ async function endSession(sess = session, { silent = false } = {}) {
     return;
   }
   store.updateSession(sess.id, { endedAt: Date.now() });
-  if (silent) { session = null; return; }
-  setStatus('بجهّز التقرير…');
+  if (silent) { session = null; hideDrive(); return; }
+  const wasDrive = driveMode;
+  const spokenSummary = wasDrive || effectiveCorrectionMode() === 'end';
+  setStatus('بجهّز التقرير…'); setDriveState('📋 بجهّز الملخص…');
   $('#btn-end').disabled = true;
   try {
-    const transcript = sess.messages.filter(m => !m.hidden).map(m => `${m.role === 'user' ? 'Learner' : 'Coach'}: ${m.text}`).join('\n');
-    const raw = await ask({ system: summarySystemPrompt(store.settings.level), messages: [{ role: 'user', content: 'TRANSCRIPT:\n' + transcript + '\n\nWrite the report JSON now.' }] });
-    const report = extractJSON(raw) || { score: null, summary: raw.trim(), strengths: [], mistakes: [], tips: [], phrases: [] };
-    store.updateSession(sess.id, { report });
-    sess.report = report;
+    if (sess.mode === 'vocab') {
+      const r = sess.quizResults || []; const ok = r.filter(x => x === 'correct').length;
+      sess.report = { score: r.length ? Math.round(ok / r.length * 10) : null, summary: `راجعت ${r.length} كلمة وعرفت ${ok} منها.`, strengths: [], mistakes: [], tips: ok < r.length ? ['الكلمات اللي غلطت فيها هترجعلك بكرة في المراجعة.'] : [], phrases: [] };
+    } else if (sess.mode === 'shadow') {
+      sess.report = sess.report || { score: null, summary: 'تمرين تكرار.', strengths: [], mistakes: [], tips: [], phrases: [] };
+    } else {
+      const transcript = sess.messages.filter(m => !m.hidden).map(m => `${m.role === 'user' ? 'Learner' : 'Coach'}: ${m.text}`).join('\n');
+      const raw = await ask({ system: summarySystemPrompt(store.settings.level), messages: [{ role: 'user', content: 'TRANSCRIPT:\n' + transcript + '\n\nWrite the report JSON now.' }] });
+      sess.report = extractJSON(raw) || { score: null, summary: raw.trim(), strengths: [], mistakes: [], tips: [], phrases: [] };
+    }
+    store.updateSession(sess.id, { report: sess.report });
   } catch (e) {
     toast('التقرير متعملش: ' + errText(e), 4000);
   } finally {
     $('#btn-end').disabled = false; setStatus('');
   }
   session = null;
+  if (spokenSummary && sess.report && speech.canSpeak()) {
+    setDriveState('🔊 الملخص');
+    await speakReport(sess.report);
+  }
+  hideDrive();
   showReport(store.sessions.find(s => s.id === sess.id));
+}
+
+// Reads the end-of-session report aloud (English for the corrections; Arabic too when the voice engine can say it).
+async function speakReport(r) {
+  const parts = [];
+  if (r.score) parts.push(`Session over. Your score is ${r.score} out of 10.`);
+  const mk = (r.mistakes || []).slice(0, 4);
+  if (mk.length) {
+    parts.push(`${mk.length === 1 ? 'One thing' : mk.length + ' things'} to work on.`);
+    mk.forEach((m, i) => parts.push(`${i + 1}. Instead of "${m.original}", say "${m.corrected}".`));
+  } else parts.push('No major mistakes. Well done!');
+  if (r.phrases?.length) parts.push('Phrases to remember: ' + r.phrases.slice(0, 3).join('. ') + '.');
+  if (speech.usingCloud() && r.tips?.length) parts.push(r.tips[0]);
+  parts.push('Great job today. See you tomorrow!');
+  try { await speech.speak(parts.join(' '), { rate: store.settings.ttsRate }); } catch {}
 }
 
 function showReport(sess) {
@@ -459,6 +536,142 @@ function setCallState(text, listening = false) {
   const st = $('#call-state');
   st.textContent = text;
   st.classList.toggle('listening', listening);
+  setDriveState(text, listening ? 'listening' : /🔊/.test(text) ? 'speaking' : '');
+}
+
+// ---------- driving overlay ----------
+let driveMode = false;
+let driveTimer = null;
+function showDrive() {
+  driveMode = true;
+  $('#drive').hidden = false;
+  $('#drive-title').textContent = session ? `${session.emoji} ${session.title}` : '';
+  $('#drive-coach').textContent = ''; $('#drive-you').textContent = '';
+  setDriveState('🚗 بنجهّز…');
+  keepAwake(true);
+  clearInterval(driveTimer);
+  driveTimer = setInterval(() => {
+    if (!session) return;
+    const el = Math.floor((Date.now() - session.startedAt) / 1000);
+    const mm = String(Math.floor(el / 60)).padStart(2, '0'), ss = String(el % 60).padStart(2, '0');
+    $('#drive-timer').textContent = session.plannedMin ? `${mm}:${ss} / ${session.plannedMin}:00` : `${mm}:${ss}`;
+  }, 1000);
+}
+function hideDrive() {
+  driveMode = false;
+  $('#drive').hidden = true;
+  clearInterval(driveTimer); driveTimer = null;
+}
+function setDriveState(text, cls = '') {
+  const d = $('#drive-state'); if (!d) return;
+  d.textContent = text; d.className = 'drive-state ' + cls;
+}
+async function startDrive(minutes) {
+  const sc = scenarioForToday(store.settings.level);
+  await startSession(sc, { drive: true, minutes, quiet: true });
+}
+
+// A short spoken briefing before the first coach line (what to focus on today).
+async function speakBriefing() {
+  const parts = [];
+  const name = store.settings.name ? `, ${store.settings.name}` : '';
+  parts.push(`Hello${name}. Starting your driving session.`);
+  const last = store.sessions.filter(x => x.endedAt && x.report).slice(-1)[0];
+  if (last?.report?.score) parts.push(`Last time you scored ${last.report.score} out of 10.`);
+  if (session?.focus) parts.push(`Today we focus on ${FOCUS_EN[session.focus] || session.focus}.`);
+  const due = dueCards(store.vocab).length;
+  if (due) parts.push(`You have ${due} words to review. Say "review words" any time.`);
+  parts.push(`Today's scenario: ${session.scenario.title}. Let's go.`);
+  setDriveState('🔊 إحاطة اليوم', 'speaking');
+  try { await speech.speak(parts.join(' '), { rate: store.settings.ttsRate }); } catch {}
+}
+
+let lastSpeechAt = 0;
+let callPaused = false;
+
+async function autoEndForSilence() {
+  const sess = session;
+  await endCall();
+  if (!sess) return;
+  setDriveState('🔇 سكوت طويل، بنقفل…');
+  try { await speech.speak('I have not heard you for a while, so I will end the session now.', { rate: store.settings.ttsRate }); } catch {}
+  endSession(sess);
+}
+
+// Voice commands handled by the app itself (never sent to the coach). Returns true when handled.
+const NUM_WORDS = { five: 5, ten: 10, fifteen: 15, twenty: 20, thirty: 30, forty: 40, 'forty five': 45, sixty: 60 };
+async function handleVoiceCommand(raw) {
+  const t = String(raw || '').toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!t) return false;
+  const say = async (txt) => { setCallState('🔊 المدرّب بيتكلم…'); $('#drive-coach').textContent = txt; try { await speech.speak(txt, { rate: store.settings.ttsRate }); } catch {} };
+  const resume = () => { if (callMode) callListen(); };
+  let m;
+  if (callPaused) {
+    if (/^(ok |okay |coach )?(continue|resume|go on|i'm back|i am back|let's continue|lets continue)$/.test(t)) { callPaused = false; await say('Welcome back. Go on.'); resume(); return true; }
+    return false;
+  }
+  if (/^(coach )?(end call|end the call|end session|end the session|stop|stop the session|hang up|finish|that's enough|thats enough|goodbye coach|bye coach)$/.test(t)) {
+    const sess = session; await endCall(); await say('Okay, ending the session.'); if (sess) endSession(sess); return true;
+  }
+  if (/^(repeat|repeat that|say that again|say it again|again|pardon|sorry what|what did you say)$/.test(t)) {
+    if (lastCoachText) await say(lastCoachText); resume(); return true;
+  }
+  if (/^(slower|slow down|speak slower|too fast)$/.test(t)) { store.setSettings({ ttsRate: Math.max(0.7, +(store.settings.ttsRate - 0.1).toFixed(2)) }); await say('Okay, slower.'); resume(); return true; }
+  if (/^(faster|speed up|speak faster|too slow)$/.test(t)) { store.setSettings({ ttsRate: Math.min(1.3, +(store.settings.ttsRate + 0.1).toFixed(2)) }); await say('Okay, faster.'); resume(); return true; }
+  if (/^(pause|wait|hold on|one moment|give me a minute)$/.test(t)) { callPaused = true; await say('Paused. Say "continue" when you are ready.'); resume(); return true; }
+  if (/^(help|what can i say|commands)$/.test(t)) { await say('You can say: repeat, slower, faster, translate, what does a word mean, new topic, review words, tell me a story, repeat after me, pause, a number of minutes, or end call.'); resume(); return true; }
+  if ((m = t.match(/^(?:what does|what's|what is) (.+?) (?:mean|means)$/)) || (m = t.match(/^(?:meaning of|define|explain) (.+)$/))) {
+    const word = m[1].replace(/^(the word |the phrase )/, '').trim();
+    setCallState('💭 بشرح…');
+    try {
+      const data = extractJSON(await ask({ system: explainWordPrompt(), messages: [{ role: 'user', content: word }] }));
+      const txt = `${word}: ${data?.en || ''}` + (speech.usingCloud() && data?.ar ? ` بالعربي: ${data.ar}` : '');
+      $('#drive-coach').textContent = txt; await say(txt);
+    } catch (e) { await say('Sorry, I could not look that up.'); }
+    resume(); return true;
+  }
+  if (/^(translate|translation|translate that|in arabic|what does that mean in arabic)$/.test(t)) {
+    if (!lastCoachText) { resume(); return true; }
+    setCallState('💭 بترجم…');
+    try {
+      const ar = (await ask({ system: 'Translate the user\'s English text into natural Arabic (Egyptian is fine). Reply with the translation only.', messages: [{ role: 'user', content: lastCoachText }] })).trim();
+      $('#drive-coach').textContent = ar; toast(ar, 6000);
+      if (speech.usingCloud()) await say(ar); else await say('The translation is on the screen.');
+    } catch { await say('Sorry, translation failed.'); }
+    resume(); return true;
+  }
+  if ((m = t.match(/^(?:set |give me |let's do |lets do |make it |i have )?(\d+|five|ten|fifteen|twenty|thirty|forty five|forty|sixty) minutes?$/))) {
+    const n = NUM_WORDS[m[1]] || parseInt(m[1], 10);
+    if (session && n > 0) { session.plannedMin = n; session.startedAt = Math.min(session.startedAt, Date.now()); store.updateSession(session.id, { plannedMin: n }); await say(`Okay, ${n} minutes.`); } 
+    resume(); return true;
+  }
+  if (/^(new topic|change topic|change the topic|next topic|another topic|something else|new scenario)$/.test(t)) {
+    await say('Okay, new topic.'); await switchSession(randomScenario()); return true;
+  }
+  if (/^(review words|review my words|vocabulary review|review vocabulary|let's review words|lets review words)$/.test(t)) {
+    const due = dueCards(store.vocab).slice(0, 10);
+    if (!due.length) { await say('You have no words to review right now.'); resume(); return true; }
+    await say(`Okay, let's review ${due.length} words.`); await switchSession(vocabScenario(due.length), { quizWords: due.map(w => ({ word: w.word, meaning: w.meaning, example: w.example })) }); return true;
+  }
+  if (/^(tell me a story|listening|listening practice|a story|story time|story)$/.test(t)) { await say('Okay, listen carefully.'); await switchSession(listeningScenario('')); return true; }
+  if (/^(repeat after me|shadowing|pronunciation practice|practice pronunciation)$/.test(t)) { await say('Okay, repeat after me.'); await switchSession(shadowScenario()); return true; }
+  return false;
+}
+function randomScenario() {
+  const pool = SCENARIOS.filter(x => x.id !== session?.scenarioId && (x.level === store.settings.level || Math.random() < 0.3));
+  return pool[Math.floor(Math.random() * pool.length)] || SCENARIOS[0];
+}
+// End the current session quietly and start another one in the same (call / drive) setting.
+async function switchSession(scenario, extra = {}) {
+  const wasDrive = driveMode;
+  const prev = session;
+  callMode = false; callPaused = false;
+  await speech.stopListening();
+  if (prev) { const turns = prev.messages.filter(m => m.role === 'user' && !m.hidden).length; store.updateSession(prev.id, { endedAt: Date.now() }); if (!turns) store.deleteSession(prev.id); }
+  session = null;
+  $('#call-bar').hidden = true; $('#btn-call').classList.remove('active');
+  await startSession(scenario, { drive: wasDrive, quiet: true, extra, minutes: prev?.plannedMin ?? null, briefing: false });
+  if (session && !callMode && !wasDrive) startCall();
 }
 
 function startCall() {
@@ -469,7 +682,7 @@ function startCall() {
     return;
   }
   keepAwake(true);
-  callMode = true; callEmptyRounds = 0;
+  callMode = true; callEmptyRounds = 0; callPaused = false; lastSpeechAt = Date.now();
   $('#call-bar').hidden = false;
   $('#btn-call').classList.add('active');
   $('#call-transcript').textContent = '';
@@ -487,20 +700,29 @@ async function endCall(reason) {
   speech.stopSpeaking();
   await speech.stopListening();
   speech.releaseMic();
-  keepAwake(false);
+  callPaused = false;
+  if (!driveMode) keepAwake(false);
   setStatus(reason || '');
 }
+// Resume listening when the app comes back (after a phone call or switching apps).
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && callMode && !busy && !speech.isListening()) setTimeout(() => { if (callMode && !busy && !speech.isListening()) callListen(); }, 600);
+});
 
 async function callListen() {
   if (!callMode || busy || speech.isListening()) return;
   $('#call-transcript').textContent = '';
   setCallState('🎙️ بسمعك… اتكلم', true);
   let gotFinal = false;
+  if (callPaused) setCallState('⏸️ متوقف مؤقتاً — قول "continue"', true);
   await speech.startListening({
-    onPartial: (t) => { $('#call-transcript').textContent = t; },
-    onFinal: (t) => {
-      gotFinal = true; callEmptyRounds = 0;
-      $('#call-transcript').textContent = t;
+    onPartial: (t) => { $('#call-transcript').textContent = t; $('#drive-you').textContent = t; },
+    onFinal: async (t) => {
+      gotFinal = true; callEmptyRounds = 0; lastSpeechAt = Date.now();
+      $('#call-transcript').textContent = t; $('#drive-you').textContent = t;
+      if (await handleVoiceCommand(t)) return;
+      if (callPaused) { setTimeout(() => callListen(), 300); return; }
+      if (session?.mode === 'shadow') { shadowTurn(t); return; }
       setCallState('💭 المدرّب بيفكر…');
       sendToCoach(t);
     },
@@ -509,6 +731,8 @@ async function callListen() {
       if (st === 'idle' && callMode && !gotFinal && !busy) {
         // silence or a dropped recognizer: listen again after a short pause
         callEmptyRounds++;
+        const idleMin = Number(store.settings.idleEndMin);
+        if (idleMin > 0 && Date.now() - lastSpeechAt > idleMin * 60000 * (callPaused ? 3 : 1)) { autoEndForSilence(); return; }
         if (why === 'not_granted' || why === 'not-allowed' || why === 'service-not-allowed' || why === 'audio-capture') { endCall('⚠️ الميكروفون مش متاح: ' + why); setCallState('⚠️ الميكروفون مش متاح (' + why + ')'); return; }
         const fatal = why === 'network' || why === 'language-not-supported';
         if (fatal && callEmptyRounds >= 3) { endCall(); setCallState('⚠️ خطأ متكرر من محرك الكلام: ' + why); $('#call-bar').hidden = false; return; }
@@ -518,6 +742,101 @@ async function callListen() {
     },
     onError: (msg) => { $('#call-transcript').textContent = '⚠️ ' + msg; },
   });
+}
+
+// ---------- shadowing (repeat after me) ----------
+async function shadowPrepare() {
+  const sess = session;
+  busy = true;
+  setCallState('💭 بجهّز الجمل…'); setDriveState('💭 بجهّز الجمل…');
+  const typing = el('div', { class: 'msg ai' }, [el('div', { class: 'bubble typing' }, [el('i'), el('i'), el('i')])]);
+  $('#messages').append(typing);
+  try {
+    const data = extractJSON(await ask({ system: shadowSentencesPrompt(store.settings.level, sess.focus ? FOCUS_EN[sess.focus] : ''), messages: [{ role: 'user', content: 'Write the sentences now.' }] }));
+    const list = (data?.sentences || []).map(x => String(x).trim()).filter(Boolean).slice(0, 8);
+    if (list.length < 3) throw new Error('رد غير متوقع من الموديل');
+    sess.shadow = { sentences: list, index: 0, attempt: 0, perfect: 0 };
+    store.updateSession(sess.id, { shadow: sess.shadow });
+    const intro = { id: uid(), role: 'assistant', text: `Repeat after me. ${list.length} sentences. Listen, then say each one back.` };
+    sess.messages.push(intro); renderMessage(intro); typing.remove();
+    busy = false;
+    if (!speech.canListen()) { toast('التمرين ده محتاج ميكروفون.', 3000); return; }
+    startCall();
+    await shadowSay();
+  } catch (e) {
+    typing.remove(); busy = false;
+    setStatus('⚠️ ' + errText(e), true); setDriveState('⚠️ ' + errText(e));
+    store.deleteSession(sess.id); session = null; hideDrive();
+  }
+}
+async function shadowSay(repeatOnly = false) {
+  if (!session?.shadow || !callMode) return;
+  const sh = session.shadow;
+  if (sh.index >= sh.sentences.length) return shadowFinish();
+  const target = sh.sentences[sh.index];
+  busy = true;
+  lastCoachText = target; $('#drive-coach').textContent = target;
+  setCallState('🔊 اسمع وكرّر…');
+  try { await speech.speak((repeatOnly ? 'Listen again. ' : sh.attempt ? '' : `Number ${sh.index + 1}. `) + target, { rate: Math.min(store.settings.ttsRate, 0.95) }); } catch {}
+  busy = false;
+  if (callMode) callListen();
+}
+function wordDiff(target, heard) {
+  const a = norm(target).split(' ').filter(Boolean), b = norm(heard).split(' ').filter(Boolean);
+  // longest common subsequence to find which target words were heard
+  const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const missed = []; let i = 0, j = 0;
+  while (i < a.length && j < b.length) { if (a[i] === b[j]) { i++; j++; } else if (dp[i + 1][j] >= dp[i][j + 1]) { missed.push(a[i]); i++; } else j++; }
+  while (i < a.length) missed.push(a[i++]);
+  return { score: a.length ? dp[0][0] / a.length : 0, missed };
+}
+async function shadowTurn(heard) {
+  if (!session?.shadow) return;
+  const sh = session.shadow;
+  const target = sh.sentences[sh.index];
+  const { score, missed } = wordDiff(target, heard);
+  const ok = score >= 0.9;
+  const userMsg = { id: uid(), role: 'user', text: heard, correction: ok ? { hasError: false } : { hasError: true, original: heard, corrected: target, explanation: missed.length ? `الكلمات اللي اختلفت: ${missed.join('، ')}` : 'الجملة مختلفة شوية', better: '', category: 'pronunciation' } };
+  session.messages.push(userMsg); renderMessage(userMsg); scrollBottom();
+  busy = true;
+  let feedback;
+  if (ok) { sh.perfect++; feedback = ['Great!', 'Perfect.', 'Nice.', 'Excellent.'][sh.index % 4]; sh.index++; sh.attempt = 0; }
+  else if (sh.attempt === 0) { feedback = `Almost. ${missed.length ? 'Watch the word' + (missed.length > 1 ? 's' : '') + ': ' + missed.slice(0, 3).join(', ') + '.' : ''} Try once more.`; sh.attempt = 1; }
+  else { feedback = `Okay, let's move on. The sentence was: ${target}`; sh.index++; sh.attempt = 0; }
+  const aiMsg = { id: uid(), role: 'assistant', text: feedback }; session.messages.push(aiMsg); renderMessage(aiMsg);
+  store.updateSession(session.id, { messages: session.messages, shadow: sh });
+  setCallState('🔊 المدرّب بيتكلم…'); $('#drive-coach').textContent = feedback;
+  try { await speech.speak(feedback, { rate: store.settings.ttsRate }); } catch {}
+  busy = false;
+  if (!callMode) return;
+  if (sh.index >= sh.sentences.length) return shadowFinish();
+  await shadowSay(sh.attempt === 1);
+}
+async function shadowFinish() {
+  const sess = session; if (!sess) return;
+  const sh = sess.shadow;
+  sess.report = { score: Math.round(sh.perfect / sh.sentences.length * 10), summary: `كرّرت ${sh.sentences.length} جملة، ${sh.perfect} منهم مظبوطة من أول مرة.`, strengths: [], mistakes: sess.messages.filter(m => m.correction?.hasError).slice(0, 5).map(m => ({ original: m.correction.original, corrected: m.correction.corrected, note: m.correction.explanation })), tips: sh.perfect < sh.sentences.length ? ['ركّز على الكلمات اللي اختلفت واعمل التمرين تاني بكرة.'] : ['ممتاز! جرّب مستوى أصعب.'], phrases: sh.sentences.slice(0, 3) };
+  store.updateSession(sess.id, { report: sess.report });
+  busy = true;
+  try { await speech.speak(`Well done. ${sh.perfect} out of ${sh.sentences.length} were perfect on the first try.`, { rate: store.settings.ttsRate }); } catch {}
+  busy = false;
+  endSession(sess);
+}
+
+// ---------- voice exercises (entry points) ----------
+function startVocabVoice() {
+  const due = dueCards(store.vocab).slice(0, 10);
+  if (!due.length) { toast('مفيش كلمات مستحقة للمراجعة دلوقتي 🎉'); return; }
+  if (!speech.canListen()) { startCall(); return; }
+  startSession(vocabScenario(due.length), { extra: { quizWords: due.map(w => ({ word: w.word, meaning: w.meaning, example: w.example })) } }).then(() => { if (session && !callMode) startCall(); });
+}
+function startListening(topic) {
+  startSession({ ...listeningScenario(topic), topic }).then(() => { if (session && !callMode && speech.canListen()) startCall(); });
+}
+function startShadow() {
+  if (!speech.canListen()) { startCall(); return; }
+  startSession(shadowScenario());
 }
 
 // mic
@@ -556,6 +875,8 @@ function bindChat() {
   $('#btn-hint').onclick = showHint;
   $('#btn-call').onclick = () => (callMode ? endCall() : startCall());
   $('#btn-call-end').onclick = () => endCall();
+  $('#drive-end').onclick = async () => { const sess = session; await endCall(); if (sess) endSession(sess); else hideDrive(); };
+  $('#drive-repeat').onclick = async () => { if (!lastCoachText || busy) return; speech.unlockAudio(); await speech.stopListening(); busy = true; try { await speech.speak(lastCoachText, { rate: store.settings.ttsRate }); } catch {} busy = false; if (callMode) callListen(); };
   $('#btn-end').onclick = async () => { if (session && await confirmDialog('إنهاء المحادثة', 'هنعمل تقرير سريع عن الجلسة. نقفل؟')) endSession(); };
 }
 
@@ -564,6 +885,8 @@ let reviewQueue = [];
 let reviewFlipped = false;
 function renderVocab() {
   $('#vocab-count').textContent = store.vocab.length;
+  $('#btn-vocab-voice-2').onclick = startVocabVoice;
+  $('#btn-vocab-voice-2').hidden = !dueCards(store.vocab).length;
   reviewQueue = dueCards(store.vocab);
   renderReviewCard();
   renderVocabList();
@@ -876,6 +1199,13 @@ function renderSettings() {
   $('#s-name').value = s.name; $('#s-level').value = s.level;
   $('#s-autospeak').checked = s.autoSpeak; $('#s-autosend').checked = s.autoSend; $('#s-showar').checked = s.showArabic;
   $('#s-callmode').checked = !!s.callMode;
+  $('#s-correction').value = s.correctionMode || 'screen';
+  $('#s-idle').value = String(s.idleEndMin ?? 2);
+  $('#s-sens').value = s.micSensitivity || 'normal';
+  $('#s-silence').value = String(s.silenceMs || 1100);
+  $('#s-rate').value = s.ttsRate || 0.95; $('#s-rate-val').textContent = `×${Number(s.ttsRate || 0.95).toFixed(2)}`;
+  $('#s-briefing').checked = s.briefing !== false;
+  $('#s-bargein').checked = !!s.bargeIn;
   $('#app-version').textContent = VERSION;
   $('#mic-log').textContent = '';
   $('#s-voice-engine').value = s.voiceEngine || 'auto';
@@ -909,6 +1239,13 @@ function bindSettings() {
   $('#s-autospeak').onchange = (e) => store.setSettings({ autoSpeak: e.target.checked });
   $('#s-autosend').onchange = (e) => store.setSettings({ autoSend: e.target.checked });
   $('#s-callmode').onchange = (e) => store.setSettings({ callMode: e.target.checked });
+  $('#s-correction').onchange = (e) => store.setSettings({ correctionMode: e.target.value });
+  $('#s-idle').onchange = (e) => store.setSettings({ idleEndMin: Number(e.target.value) });
+  $('#s-sens').onchange = (e) => { store.setSettings({ micSensitivity: e.target.value }); applyVoiceConfig(); };
+  $('#s-silence').onchange = (e) => { store.setSettings({ silenceMs: Number(e.target.value) }); applyVoiceConfig(); };
+  $('#s-rate').oninput = (e) => { store.setSettings({ ttsRate: Number(e.target.value) }); $('#s-rate-val').textContent = `×${Number(e.target.value).toFixed(2)}`; };
+  $('#s-briefing').onchange = (e) => store.setSettings({ briefing: e.target.checked });
+  $('#s-bargein').onchange = (e) => store.setSettings({ bargeIn: e.target.checked });
   $('#s-voice-engine').onchange = (e) => { store.setSettings({ voiceEngine: e.target.value }); renderSettings(); };
   $('#s-voice-key').oninput = (e) => { store.setSettings({ voiceKey: e.target.value.trim() }); applyVoiceConfig(); };
   $('#s-voice-base').oninput = (e) => { store.setSettings({ voiceBaseUrl: e.target.value.trim() }); applyVoiceConfig(); };

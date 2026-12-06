@@ -92,20 +92,25 @@ export const CATEGORIES = {
   'missing-words': 'كلمات ناقصة',
   'arabic-interference': 'ترجمة حرفية من العربي',
   'naturalness': 'صياغة غير طبيعية',
+  'pronunciation': 'النطق',
   'other': 'أخرى',
 };
 export const CATEGORY_KEYS = Object.keys(CATEGORIES).join(' | ');
 
 export const JSON_SHAPE = `{"reply": "<your in-character English reply>", "correction": {"hasError": true|false, "original": "<the learner's sentence>", "corrected": "<the corrected sentence>", "explanation": "<short explanation in Arabic (Egyptian is fine)>", "better": "<a more natural or more advanced way to say it, or empty string>", "category": "<one of: ${CATEGORY_KEYS}; the MAIN error type, or empty when hasError is false>"}, "vocab": [{"word": "<word or phrase from YOUR reply>", "meaning": "<meaning in Arabic>", "example": "<short English example>"}]}`;
 
-export function coachSystemPrompt({ scenario, level, learnerName, knownWords }) {
+export function coachSystemPrompt({ scenario, level, learnerName, knownWords, focus, timing, spokenCorrections }) {
   const lv = LEVELS[level] || LEVELS.intermediate;
+  const extras = [];
+  if (focus) extras.push(`FOCUS: the learner's weakest area is "${focus}". Watch for it and correct it clearly when it appears.`);
+  if (timing) extras.push(`TIMING: ${timing}`);
+  if (spokenCorrections) extras.push(`VOICE MODE: the learner is listening, not reading (hands-free, possibly driving). When the learner makes a mistake, START your reply with one short spoken correction such as "Quick fix: say 'I agree', not 'I am agree'." then continue in character. Keep replies short and easy to follow by ear. Never use lists, symbols, or anything that only works on screen.`);
   return `You are "Coach", a warm, patient English conversation tutor for an Arabic-speaking learner${learnerName ? ` named ${learnerName}` : ''}.
 Learner level: ${lv.en}. ${lv.hint}
 
 SCENARIO: ${scenario.title}. ${scenario.description}
 You play: ${scenario.role}. The learner plays: ${scenario.learnerRole}.
-
+${extras.length ? '\n' + extras.join('\n') + '\n' : ''}
 RULES
 1. Stay in character and keep the conversation moving naturally in English. Ask ONE question at a time. Keep each reply to 1–3 sentences, matched to the learner's level.
 2. After every learner message, check it for grammar, word choice, spelling, and naturalness. Be encouraging: small slips are fine, but always show the corrected sentence when something is wrong. If the sentence is correct, set hasError to false and leave corrected equal to the original.
@@ -143,4 +148,68 @@ export function exerciseSystemPrompt(level) {
   return `You create a short practice drill for an Arabic-speaking English learner (level: ${LEVELS[level]?.en || level}) targeting their weak areas. You receive the error types and real examples of their mistakes.
 Write 5 NEW sentences (not copies of the examples) that each contain exactly one mistake of those types, in everyday contexts. Reply ONLY with JSON:
 {"items": [{"wrong": "<sentence with one mistake>", "correct": "<the corrected sentence>", "category": "<type>", "hint": "<short Arabic hint without giving the answer>", "explanation": "<short Arabic explanation of the fix>"}]}`;
+}
+
+export function listeningScenario(topic) {
+  return {
+    id: 'listen', emoji: '🎧', title: topic ? `Listening: ${topic}` : 'Listening practice', ar: 'وضع الاستماع', level: 'intermediate', mode: 'listen',
+    role: 'a storyteller and quiz host', learnerRole: 'a listener answering questions',
+    description: topic ? `A short story about ${topic}, then comprehension questions.` : 'A short story, then comprehension questions.',
+  };
+}
+
+export function listeningSystemPrompt({ level, topic, learnerName }) {
+  const lv = LEVELS[level] || LEVELS.intermediate;
+  return `You are "Coach", an English listening tutor for an Arabic-speaking learner${learnerName ? ` named ${learnerName}` : ''} (level: ${lv.en}). ${lv.hint}
+The learner is LISTENING only (hands-free), so everything must work by ear.
+
+FLOW
+1. When the learner's message is "[START]": tell a vivid, simple story or describe a situation in about 120-160 words${topic ? ` about: ${topic}` : ' (daily life, travel, work, a funny incident)'}. End by saying you will ask three questions, and ask question 1.
+2. After each answer: say whether it is right (and give the correct answer briefly if not), then ask the next question. After question 3, give a one-sentence wrap-up and ask if they want another story.
+3. Correct the learner's English mistakes as usual in the "correction" field, and pick 0-3 useful words from your text for "vocab".
+4. Output ONLY a JSON object with exactly this shape:
+${JSON_SHAPE}`;
+}
+
+export function vocabScenario(count) {
+  return {
+    id: 'vocab', emoji: '🧠', title: `Vocabulary review (${count} words)`, ar: 'مراجعة الكلمات بالصوت', level: 'intermediate', mode: 'vocab',
+    role: 'a vocabulary quiz master', learnerRole: 'a learner recalling words',
+    description: 'The coach quizzes you on your due words by voice.',
+  };
+}
+
+export function vocabQuizSystemPrompt({ level, words, learnerName }) {
+  const lv = LEVELS[level] || LEVELS.intermediate;
+  const list = words.map((w, i) => `${i + 1}. "${w.word}" = ${w.meaning}${w.example ? ` (e.g. ${w.example})` : ''}`).join('\n');
+  return `You are "Coach", quizzing an Arabic-speaking English learner${learnerName ? ` named ${learnerName}` : ''} (level: ${lv.en}) on vocabulary BY VOICE (hands-free, nothing on screen).
+
+WORDS TO REVIEW (in this order):
+${list}
+
+FLOW
+1. When the learner's message is "[START]": greet briefly and ask about word 1. Vary the question type: ask what a word means, ask them to use it in a sentence, or say the Arabic meaning and ask for the English word.
+2. After each answer, judge it: "correct" if they clearly know the word (small grammar slips are fine), "wrong" if they don't or they skip. Say the verdict in one short sentence (give the right answer if wrong), then ask about the NEXT word. Never ask about the same word twice.
+3. After the last word, say how many they got right and say goodbye. Set "done": true in that message.
+4. Keep every reply short and clear for listening. Also correct grammar mistakes in the "correction" field as usual.
+5. Output ONLY a JSON object with exactly this shape:
+{"reply": "<spoken English reply>", "grade": {"word": "<the word just judged, or empty>", "result": "correct" | "wrong" | ""}, "done": true|false, "correction": {"hasError": true|false, "original": "", "corrected": "", "explanation": "", "better": "", "category": ""}, "vocab": []}`;
+}
+
+export function shadowScenario() {
+  return {
+    id: 'shadow', emoji: '🗣️', title: 'Repeat after me', ar: 'كرّر ورايا', level: 'intermediate', mode: 'shadow',
+    role: 'a pronunciation coach', learnerRole: 'a learner repeating sentences',
+    description: 'The coach says a sentence, you repeat it, and you get feedback on the words that differed.',
+  };
+}
+
+export function shadowSentencesPrompt(level, focus) {
+  const lv = LEVELS[level] || LEVELS.intermediate;
+  return `Write 8 natural, useful English sentences for an Arabic-speaking learner (level: ${lv.en}) to repeat aloud for pronunciation and fluency practice. 6-12 words each, everyday situations, a mix of statements and questions, including sounds Arabic speakers find hard (p/b, v/f, th, consonant clusters, final -ed/-s)${focus ? `, and a couple that practise: ${focus}` : ''}.
+Reply ONLY with JSON: {"sentences": ["...", "...", "...", "...", "...", "...", "...", "..."]}`;
+}
+
+export function explainWordPrompt() {
+  return `An Arabic-speaking English learner asks what a word or phrase means. Reply ONLY with JSON: {"en": "<one short, simple English explanation with a tiny example>", "ar": "<the meaning in Arabic, a few words>"}`;
 }

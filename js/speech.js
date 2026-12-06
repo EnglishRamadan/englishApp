@@ -106,11 +106,12 @@ function pickVoice() {
   return en.find(v => v.default) || en[0] || null;
 }
 
-export async function speak(text, { rate = 0.95, onState } = {}) {
+export async function speak(text, { rate = 0.95, onState, bargeIn = false } = {}) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 1900);
   if (!clean) return;
-  if (!artifactTTS && cloudCfg) return cloudSpeak(clean, { rate: Math.max(0.8, Math.min(1.2, rate + 0.05)), onState });
-  return browserSpeak(clean, { rate, onState });
+  if (!artifactTTS && cloudCfg) return cloudSpeak(clean, { rate: Math.max(0.7, Math.min(1.5, rate + 0.05)), onState, bargeIn });
+  await browserSpeak(clean, { rate, onState });
+  return false;
 }
 
 async function browserSpeak(clean, { rate = 0.95, onState } = {}) {
@@ -166,6 +167,13 @@ if ('speechSynthesis' in window) {
 
 let cloudCfg = null;          // { baseUrl, apiKey, sttModel, ttsModel, voice }
 let usageCb = null;           // ({type:'stt', seconds, model} | {type:'tts', chars, model}) => void
+let vad = { sensitivity: 'normal', silenceMs: 1100 };
+// sensitivity: how loud speech must be relative to room noise. 'low' suits a noisy car.
+export function setVadOptions(o) { vad = { ...vad, ...(o || {}) }; }
+function vadThreshold(noise) {
+  const f = vad.sensitivity === 'low' ? { min: 0.02, mul: 5 } : vad.sensitivity === 'high' ? { min: 0.008, mul: 2.5 } : { min: 0.012, mul: 3.5 };
+  return Math.max(f.min, noise * f.mul);
+}
 export function onUsage(cb) { usageCb = cb; }
 let audioEl = null;
 let audioCtx = null;
@@ -255,7 +263,7 @@ async function cloudStartListening({ onPartial, onFinal, onState, onError }) {
   } catch {}
   const startedAt = Date.now();
   let speechStarted = 0, lastVoice = 0, noise = 0.004, manualStop = false;
-  const SILENCE_MS = 1100, NO_SPEECH_MS = 8000, MAX_MS = 30000;
+  const SILENCE_MS = Math.max(500, Number(vad.silenceMs) || 1100), NO_SPEECH_MS = 8000, MAX_MS = 30000;
 
   const finish = async () => {
     clearInterval(vadTimer); vadTimer = null;
@@ -294,7 +302,7 @@ async function cloudStartListening({ onPartial, onFinal, onState, onError }) {
     let sum = 0; for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
     const rms = Math.sqrt(sum / data.length);
     if (!speechStarted) noise = noise * 0.95 + rms * 0.05; // adapt to room noise before speech
-    const threshold = Math.max(0.012, noise * 3.5);
+    const threshold = vadThreshold(noise);
     if (rms > threshold) {
       if (!speechStarted) speechStarted = now;
       lastVoice = now;
@@ -319,9 +327,34 @@ async function transcribe(blob, ext) {
   return (j.text || '').trim();
 }
 
-async function cloudSpeak(text, { rate = 1, onState } = {}) {
+// Watches the open microphone while TTS plays; resolves true if the viewer starts talking over it.
+function watchForBargeIn(stop) {
+  if (!micStream || !audioCtx || !micStream.getTracks().some(t => t.readyState === 'live')) return null;
+  let src, analyser, data, timer, noise = 0.01, frames = 0, done = false;
+  try {
+    src = audioCtx.createMediaStreamSource(micStream);
+    analyser = audioCtx.createAnalyser(); analyser.fftSize = 1024; src.connect(analyser);
+    data = new Float32Array(analyser.fftSize);
+  } catch { return null; }
+  const t0 = Date.now();
+  timer = setInterval(() => {
+    if (done) return;
+    analyser.getFloatTimeDomainData(data);
+    let sum = 0; for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+    const rms = Math.sqrt(sum / data.length);
+    if (Date.now() - t0 < 700) { noise = Math.max(noise, rms); return; } // learn the echo level while the voice starts
+    noise = noise * 0.98 + rms * 0.02;
+    const threshold = Math.max(0.035, noise * 4);
+    frames = rms > threshold ? frames + 1 : 0;
+    if (frames >= 5) { done = true; stop(); }
+  }, 60);
+  return () => { done = true; clearInterval(timer); try { src.disconnect(); } catch {} };
+}
+
+async function cloudSpeak(text, { rate = 1, onState, bargeIn = false } = {}) {
   if (!audioEl) unlockAudio();
   onState?.('speaking');
+  let interrupted = false;
   try {
     const res = await fetch(`${cloudCfg.baseUrl}/audio/speech`, {
       method: 'POST',
@@ -332,17 +365,19 @@ async function cloudSpeak(text, { rate = 1, onState } = {}) {
     try { usageCb?.({ type: 'tts', chars: text.length, model: cloudCfg.ttsModel || 'gpt-4o-mini-tts' }); } catch {}
     const url = URL.createObjectURL(await res.blob());
     await new Promise((resolve) => {
-      let done = false;
-      const end = () => { if (done) return; done = true; clearTimeout(guard); URL.revokeObjectURL(url); resolve(); };
+      let done = false, stopWatch = null;
+      const end = () => { if (done) return; done = true; clearTimeout(guard); stopWatch?.(); URL.revokeObjectURL(url); resolve(); };
       audioEl.onended = end; audioEl.onerror = end; audioEl.onpause = () => { if (audioEl.ended || audioEl.currentTime === 0) end(); };
       audioEl.src = url;
       audioEl.play().catch(end);
+      if (bargeIn) stopWatch = watchForBargeIn(() => { interrupted = true; try { audioEl.pause(); } catch {} end(); });
       const guard = setTimeout(end, 5000 + text.length * 90);
     });
   } catch (e) {
     console.warn('cloud tts failed, falling back to browser voice', e);
     if ('speechSynthesis' in window) await browserSpeak(text, { rate, onState });
   } finally { onState?.('idle'); }
+  return interrupted;
 }
 
 function cloudStopListening() {

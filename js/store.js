@@ -18,6 +18,15 @@ const DEFAULTS = {
     sttModel: 'gpt-4o-mini-transcribe',
     ttsModel: 'gpt-4o-mini-tts',
     ttsVoice: 'alloy',
+    // driving / hands-free
+    correctionMode: 'screen', // screen | spoken | end
+    idleEndMin: 2,
+    micSensitivity: 'normal', // low | normal | high
+    silenceMs: 1100,
+    bargeIn: false,
+    briefing: true,
+    ttsRate: 0.95,
+    defaultMinutes: '',
     prices: { chatIn: '', chatOut: '', sttMin: '', ttsK: '' }, // per 1M tokens / per minute / per 1K chars; empty = auto by model
     fxRate: '', fxLabel: 'ج.م',
     showArabic: true,
