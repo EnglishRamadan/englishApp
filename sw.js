@@ -1,5 +1,8 @@
-// Service worker: caches the app shell for offline use. API calls always go to the network.
-const VERSION = 'coach-v1.0.0';
+// Service worker: keeps the app shell available offline.
+// Strategy: network-first for the app's own files (so updates show up on the next load),
+// falling back to the cache when offline. API calls to other origins are never cached.
+// Bump VERSION on every release so old caches are dropped.
+const VERSION = 'coach-v1.0.2';
 const SHELL = [
   './', './index.html', './css/app.css', './manifest.webmanifest',
   './js/app.js', './js/providers.js', './js/prompts.js', './js/store.js', './js/srs.js', './js/speech.js',
@@ -23,12 +26,12 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return; // API traffic: network only
   e.respondWith(
-    caches.match(req).then(cached => {
-      const fetching = fetch(req).then(res => {
-        if (res && res.ok) caches.open(VERSION).then(c => c.put(req, res.clone()));
-        return res;
-      }).catch(() => cached);
-      return cached || fetching;
-    })
+    fetch(req).then(res => {
+      if (res && res.ok) {
+        const copy = res.clone();
+        caches.open(VERSION).then(c => c.put(req, copy));
+      }
+      return res;
+    }).catch(() => caches.match(req).then(cached => cached || caches.match('./index.html')))
   );
 });
