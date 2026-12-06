@@ -4,7 +4,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '1.0.2';
+const VERSION = '1.1.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -47,6 +47,7 @@ function confirmDialog(title, body) {
 // ---------- navigation ----------
 let currentView = 'home';
 function showView(name) {
+  if (currentView === 'chat' && name !== 'chat') endCall();
   currentView = name;
   $$('.view').forEach(v => { v.hidden = v.id !== `view-${name}`; });
   $$('#tabbar button').forEach(b => b.classList.toggle('active', b.dataset.nav === name));
@@ -183,12 +184,14 @@ async function startSession(scenario) {
   });
   showView('chat');
   await sendToCoach('[START]', { hidden: true });
+  if (store.settings.callMode && session && speech.canListen()) startCall();
 }
 
 function openChat() {
   session = store.activeSession();
   const box = $('#messages'); box.innerHTML = '';
   $('#hint-box').hidden = true;
+  $('#call-bar').hidden = true; $('#btn-call').classList.remove('active');
   if (!session) {
     $('#chat-title').textContent = 'مفيش محادثة مفتوحة';
     $('#chat-sub').textContent = '';
@@ -291,7 +294,13 @@ async function sendToCoach(text, { hidden = false } = {}) {
     renderMessage(aiMsg);
     scrollBottom();
     updateDueBadge();
-    if (store.settings.autoSpeak && speech.canSpeak()) speech.speak(reply, { onState: (st) => setStatus(st === 'speaking' ? '🔊 بيتكلم…' : '') });
+    if (callMode) {
+      setCallState('🔊 المدرّب بيتكلم…');
+      await speech.speak(reply);
+      if (callMode) callListen();
+    } else if (store.settings.autoSpeak && speech.canSpeak()) {
+      speech.speak(reply, { onState: (st) => setStatus(st === 'speaking' ? '🔊 بيتكلم…' : '') });
+    }
   } catch (e) {
     typing.remove();
     session.messages.pop(); // drop the unanswered user message so it can be resent
@@ -300,6 +309,7 @@ async function sendToCoach(text, { hidden = false } = {}) {
     if (!hidden) $('#chat-input').value = text;
     setStatus('⚠️ ' + errText(e), true);
     console.error(e);
+    if (callMode) { setCallState('⚠️ حصل خطأ، بسمعك تاني…'); setTimeout(() => { if (callMode) callListen(); }, 1500); }
   } finally {
     busy = false; $('#btn-send').disabled = false;
   }
@@ -334,6 +344,7 @@ async function showHint() {
 
 async function endSession(sess = session, { silent = false } = {}) {
   if (!sess) return;
+  await endCall();
   speech.stopSpeaking();
   const userTurns = sess.messages.filter(m => m.role === 'user' && !m.hidden);
   if (!userTurns.length) {
@@ -388,6 +399,68 @@ function showTranscript(sess) {
   modal({ title: sess.title, body: b });
 }
 
+// ---------- call mode: hands-free loop (listen -> send -> speak -> listen) ----------
+let callMode = false;
+let callEmptyRounds = 0;
+
+function setCallState(text, listening = false) {
+  const st = $('#call-state');
+  st.textContent = text;
+  st.classList.toggle('listening', listening);
+}
+
+function startCall() {
+  if (!session || callMode) return;
+  if (!speech.canListen()) { toast('المتصفح ده مش بيدعم التعرف على الكلام. جرّب Chrome.', 4000); return; }
+  callMode = true; callEmptyRounds = 0;
+  $('#call-bar').hidden = false;
+  $('#btn-call').classList.add('active');
+  $('#call-transcript').textContent = '';
+  speech.stopSpeaking();
+  // if the coach just spoke and we are idle, start listening right away; if a reply is in flight, the loop resumes after it
+  if (!busy) callListen();
+  else setCallState('⏳ مستني رد المدرّب…');
+}
+
+async function endCall(reason) {
+  if (!callMode) return;
+  callMode = false;
+  $('#call-bar').hidden = true;
+  $('#btn-call').classList.remove('active');
+  speech.stopSpeaking();
+  await speech.stopListening();
+  setStatus(reason || '');
+}
+
+async function callListen() {
+  if (!callMode || busy || speech.isListening()) return;
+  $('#call-transcript').textContent = '';
+  setCallState('🎙️ بسمعك… اتكلم', true);
+  let gotFinal = false;
+  await speech.startListening({
+    onPartial: (t) => { $('#call-transcript').textContent = t; },
+    onFinal: (t) => {
+      gotFinal = true; callEmptyRounds = 0;
+      $('#call-transcript').textContent = t;
+      setCallState('💭 المدرّب بيفكر…');
+      sendToCoach(t);
+    },
+    onState: (st, why) => {
+      $('#btn-mic').classList.toggle('listening', st === 'listening');
+      if (st === 'idle' && callMode && !gotFinal && !busy) {
+        // silence or a dropped recognizer: listen again after a short pause
+        callEmptyRounds++;
+        if (why === 'not_granted') { endCall('⚠️ مش مسموح بالميكروفون هنا.'); return; }
+        setCallState(callEmptyRounds >= 3 ? '🤫 مش سامعك… قرّب من الميكروفون' : '… لحظة');
+        setTimeout(() => { if (callMode && !busy && !speech.isListening()) callListen(); }, 600);
+      }
+    },
+    onError: (msg) => {
+      if (/مسموح|يدعم/.test(msg)) endCall('⚠️ ' + msg);
+    },
+  });
+}
+
 // mic
 let micState = 'idle';
 async function toggleMic() {
@@ -420,6 +493,8 @@ function bindChat() {
   input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 120) + 'px'; });
   $('#btn-mic').onclick = toggleMic;
   $('#btn-hint').onclick = showHint;
+  $('#btn-call').onclick = () => (callMode ? endCall() : startCall());
+  $('#btn-call-end').onclick = () => endCall();
   $('#btn-end').onclick = async () => { if (session && await confirmDialog('إنهاء المحادثة', 'هنعمل تقرير سريع عن الجلسة. نقفل؟')) endSession(); };
 }
 
@@ -499,6 +574,7 @@ function renderSettings() {
   $('#test-result').textContent = '';
   $('#s-name').value = s.name; $('#s-level').value = s.level;
   $('#s-autospeak').checked = s.autoSpeak; $('#s-autosend').checked = s.autoSend; $('#s-showar').checked = s.showArabic;
+  $('#s-callmode').checked = !!s.callMode;
   $('#app-version').textContent = VERSION;
   const env = [];
   env.push(window.__coachSample ? 'بيشتغل داخل تطبيق Claude (Claude المدمج متاح).' : 'بيشتغل كتطبيق ويب مستقل (PWA).');
@@ -515,6 +591,7 @@ function bindSettings() {
   $('#s-level').onchange = (e) => store.setSettings({ level: e.target.value });
   $('#s-autospeak').onchange = (e) => store.setSettings({ autoSpeak: e.target.checked });
   $('#s-autosend').onchange = (e) => store.setSettings({ autoSend: e.target.checked });
+  $('#s-callmode').onchange = (e) => store.setSettings({ callMode: e.target.checked });
   $('#s-showar').onchange = (e) => store.setSettings({ showArabic: e.target.checked });
   $('#btn-models').onclick = async () => {
     const btn = $('#btn-models'); btn.disabled = true; $('#test-result').textContent = 'بحمّل…';

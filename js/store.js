@@ -11,6 +11,7 @@ const DEFAULTS = {
     name: '',
     autoSpeak: true,
     autoSend: true,
+    callMode: false,
     showArabic: true,
     onboarded: false,
   },

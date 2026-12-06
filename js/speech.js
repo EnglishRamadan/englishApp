@@ -111,13 +111,17 @@ export async function speak(text, { rate = 0.95, onState } = {}) {
     u.rate = rate;
     const v = pickVoice();
     if (v) u.voice = v;
+    let done = false;
+    const finish = () => { if (done) return; done = true; clearTimeout(guard); onState?.('idle'); resolve(); };
     u.onstart = () => onState?.('speaking');
-    u.onend = () => { onState?.('idle'); resolve(); };
-    u.onerror = () => { onState?.('idle'); resolve(); };
+    u.onend = finish;
+    u.onerror = finish;
+    // some Android builds never fire onend: give up after a generous estimate
+    const guard = setTimeout(finish, 3000 + clean.length * 90);
     currentUtterance = u;
-    speechSynthesis.speak(u);
+    try { speechSynthesis.speak(u); } catch (e) { console.warn('tts failed', e); finish(); return; }
     // Safari sometimes needs a kick
-    setTimeout(() => { if (speechSynthesis.paused) speechSynthesis.resume(); }, 100);
+    setTimeout(() => { try { if (speechSynthesis.paused) speechSynthesis.resume(); } catch {} }, 100);
   });
 }
 

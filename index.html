@@ -96,6 +96,13 @@
         <button class="btn small danger-ghost" id="btn-end">إنهاء</button>
       </header>
 
+      <div id="call-bar" class="call-bar" hidden>
+        <div class="call-info">
+          <div class="call-state" id="call-state">📞 وضع المكالمة</div>
+          <div class="call-transcript" id="call-transcript" dir="ltr"></div>
+        </div>
+        <button class="btn small danger" id="btn-call-end">إنهاء المكالمة</button>
+      </div>
       <div id="messages" class="messages"></div>
 
       <div id="hint-box" class="hint-box" hidden></div>
@@ -103,6 +110,7 @@
       <div class="composer">
         <div class="row gap">
           <button class="btn icon" id="btn-hint" title="اقترح رد">💡</button>
+          <button class="btn icon call" id="btn-call" title="وضع المكالمة" aria-label="وضع المكالمة">📞</button>
           <textarea id="chat-input" class="input grow" rows="1" placeholder="اكتب بالإنجليزي أو اضغط الميكروفون…" dir="ltr"></textarea>
           <button class="btn icon mic" id="btn-mic" title="تكلم" aria-label="تكلم">🎙️</button>
           <button class="btn icon primary" id="btn-send" aria-label="إرسال">➤</button>
@@ -190,6 +198,7 @@
         </label>
         <label class="toggle"><input type="checkbox" id="s-autospeak"><span>اقرأ ردود المدرّب بصوت</span></label>
         <label class="toggle"><input type="checkbox" id="s-autosend"><span>ابعت الرسالة تلقائياً بعد ما أخلص كلام</span></label>
+        <label class="toggle"><input type="checkbox" id="s-callmode"><span>ابدأ كل محادثة في وضع المكالمة (كلام مستمر بدون ضغط على المايك)</span></label>
         <label class="toggle"><input type="checkbox" id="s-showar"><span>اعرض الشرح بالعربي تحت التصحيح</span></label>
       </div>
 
