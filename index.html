@@ -52,6 +52,23 @@
         </div>
       </div>
 
+      <div class="card unit-card" id="unit-card">
+        <div class="row between">
+          <div class="grow">
+            <div class="eyebrow" id="unit-card-eyebrow">منهجك</div>
+            <b id="unit-card-title">حدّد مستواك عشان نبدأ المنهج</b>
+            <div class="muted small" id="unit-card-sub"></div>
+          </div>
+          <span class="level-pill" id="unit-card-level" hidden></span>
+        </div>
+        <div class="progress" id="unit-card-progress" hidden><i></i></div>
+        <div class="row gap wrap" style="margin-top:10px">
+          <button class="btn primary" id="btn-unit-main">ابدأ اختبار تحديد المستوى</button>
+          <button class="btn" id="btn-unit-open">افتح المنهج</button>
+          <button class="btn" id="btn-weekly" hidden>📝 التقييم الأسبوعي</button>
+        </div>
+      </div>
+
       <div class="stats">
         <div class="stat"><b id="stat-sessions">0</b><span>محادثات</span></div>
         <div class="stat"><b id="stat-words">0</b><span>كلمات</span></div>
@@ -150,6 +167,38 @@
         </div>
         <div class="status" id="chat-status"></div>
       </div>
+    </section>
+
+    <!-- ========== CURRICULUM PATH ========== -->
+    <section id="view-path" class="view" hidden>
+      <header class="topbar">
+        <h1>المنهج</h1>
+        <span class="level-pill" id="path-level" hidden></span>
+      </header>
+      <div class="card" id="path-status"></div>
+      <div id="path-levels"></div>
+      <h3 class="section-title">التقييمات</h3>
+      <div id="path-assessments" class="list"></div>
+    </section>
+
+    <!-- ========== UNIT DETAIL ========== -->
+    <section id="view-unit" class="view" hidden>
+      <header class="topbar">
+        <button class="btn icon" data-nav="path" aria-label="رجوع">→</button>
+        <div class="grow"><h1 id="unit-title" style="font-size:20px">—</h1><div class="eyebrow" id="unit-ar"></div></div>
+      </header>
+      <div id="unit-body"></div>
+    </section>
+
+    <!-- ========== PLACEMENT ========== -->
+    <section id="view-placement" class="view" hidden>
+      <header class="topbar">
+        <button class="btn icon" data-nav="home" aria-label="رجوع">→</button>
+        <h1>تحديد المستوى</h1>
+        <span class="pill" id="pl-counter"></span>
+      </header>
+      <div class="progress" id="pl-progress"><i></i></div>
+      <div id="pl-body"></div>
     </section>
 
     <!-- ========== REPORT ========== -->
@@ -273,6 +322,11 @@
             <option value="advanced">متقدم</option>
           </select>
         </label>
+        <label class="field">
+          <span>وظيفتك (المنهج والسيناريوهات بتتفصّل عليها، بالإنجليزي)</span>
+          <input id="s-job" class="input" dir="ltr" placeholder="product manager at a tech company">
+        </label>
+        <p class="muted small" id="s-placement-note"></p>
         <label class="toggle"><input type="checkbox" id="s-autospeak"><span>اقرأ ردود المدرّب بصوت</span></label>
         <label class="toggle"><input type="checkbox" id="s-autosend"><span>ابعت الرسالة تلقائياً بعد ما أخلص كلام</span></label>
         <label class="toggle"><input type="checkbox" id="s-callmode"><span>ابدأ كل محادثة في وضع المكالمة (كلام مستمر بدون ضغط على المايك)</span></label>
@@ -397,6 +451,7 @@
     <nav class="tabbar" id="tabbar">
       <button data-nav="home" class="active"><span>🏠</span>الرئيسية</button>
       <button data-nav="chat"><span>💬</span>المحادثة</button>
+      <button data-nav="path"><span>📚</span>المنهج</button>
       <button data-nav="vocab"><span>🧠</span>الكلمات <i class="badge" id="nav-due" hidden></i></button>
       <button data-nav="costs"><span>💰</span>التكلفة</button>
       <button data-nav="settings"><span>⚙️</span>الإعدادات</button>

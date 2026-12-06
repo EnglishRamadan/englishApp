@@ -1,11 +1,12 @@
-import { SCENARIOS, LEVELS, CATEGORIES, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt } from './prompts.js';
+import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt } from './prompts.js';
+import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
 import { PROVIDERS, getProvider, providerList, extractJSON, ProviderError, lastUsage } from './providers.js';
 import { resolvePrices, emptyUsage, addChatUsage, addSttUsage, addTtsUsage, fmtUSD, fmtLocal, fmtDuration } from './costs.js';
 import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -58,6 +59,8 @@ function showView(name) {
   if (name === 'settings') renderSettings();
   if (name === 'costs') renderCosts();
   if (name === 'mistakes') renderMistakes();
+  if (name === 'path') renderPath();
+  if (name === 'unit') renderUnit(openUnitId);
   if (name === 'chat') openChat();
   if (name === 'scenarios') renderScenarios();
 }
@@ -149,10 +152,13 @@ function renderHome() {
   $('#home-greeting').textContent = greeting();
   $('#home-date').textContent = new Date().toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long' });
   $('#home-streak').innerHTML = `🔥 <b>${store.streakAlive()}</b>`;
-  const sc = scenarioForToday(s.level);
+  const sc = todayScenario();
+  const scUnit = sc.unitId ? unitById(sc.unitId) : null;
   $('#today-emoji').textContent = sc.emoji;
+  $('#today-card .eyebrow').textContent = scUnit ? `📚 ${scUnit.title}` : 'محادثة النهاردة';
   $('#today-title').textContent = `${sc.title} — ${sc.ar}`;
   $('#today-desc').textContent = sc.description;
+  renderUnitCard();
   $('#btn-start-today').onclick = () => startSession(sc);
   $('#btn-pick-scenario').onclick = () => showView('scenarios');
   $('#btn-free').onclick = () => startSession(freeScenario($('#free-topic').value.trim()));
@@ -216,6 +222,255 @@ function renderScenarios() {
   }
 }
 
+// ---------- curriculum ----------
+const LEVEL_FROM_CEFR = { B1: 'intermediate', B2: 'intermediate', C1: 'advanced' };
+const PASS_SCORE = 60;
+let openUnitId = null;
+
+function learnerJob() { return (store.settings.job || '').trim() || JOB_DEFAULT; }
+function currentUnit() {
+  const p = store.profile;
+  if (!p.level) return null;
+  return unitById(p.unitId) || firstUnitOfLevel(p.level);
+}
+function unitStats(u) {
+  const p = store.unitProgress(u.id);
+  const done = u.scenarios.filter(sc => p.done.includes(sc.id)).length;
+  const passed = p.assessed != null && p.assessed >= PASS_SCORE;
+  return { done, total: u.scenarios.length, passed, assessed: p.assessed, complete: done >= u.scenarios.length && passed };
+}
+function nextScenarioInUnit(u) {
+  const p = store.unitProgress(u.id);
+  return u.scenarios.find(sc => !p.done.includes(sc.id)) || ((p.assessed == null || p.assessed < PASS_SCORE) ? u.assessment : null);
+}
+function todayScenario() {
+  const u = currentUnit();
+  if (u) { const next = nextScenarioInUnit(u); if (next) return next; }
+  return scenarioForToday(store.settings.level);
+}
+function setLevel(level, unitId) {
+  store.setProfile({ level, unitId: unitId || firstUnitOfLevel(level).id, placementAt: store.profile.placementAt || Date.now() });
+  store.setSettings({ level: LEVEL_FROM_CEFR[level] || 'intermediate' });
+}
+function maybeAdvanceUnit(unitId) {
+  const u = unitById(unitId); if (!u) return;
+  const st = unitStats(u);
+  if (!st.complete || store.profile.unitId !== unitId) return;
+  const nx = nextUnit(unitId);
+  if (nx) { store.setProfile({ unitId: nx.id, level: nx.level }); store.setSettings({ level: LEVEL_FROM_CEFR[nx.level] }); toast(`🎉 خلصت وحدة "${u.title}". الوحدة الجاية: ${nx.title}`, 5000); }
+  else toast('🏆 خلصت المنهج كله! كمّل بالتقييم الأسبوعي والمحادثات الحرة.', 5000);
+}
+function lastAssessment(kind) { return store.assessments.filter(a => !kind || a.kind === kind).slice(-1)[0] || null; }
+function weeklyDue() {
+  if (!store.profile.level) return false;
+  const last = lastAssessment('weekly');
+  return !last || Date.now() - last.at >= 6 * 86400000;
+}
+function weeklyScenario() {
+  return { id: 'weekly', emoji: '📝', title: 'Weekly speaking assessment', ar: 'التقييم الأسبوعي', level: 'intermediate', mode: 'assess', role: 'an IELTS-style speaking examiner', learnerRole: 'the candidate', description: 'Three parts: short questions, a long turn, then a discussion. No corrections during the test; you get bands at the end.' };
+}
+function placementScenario() {
+  return { id: 'placement', emoji: '🎯', title: 'Speaking placement test', ar: 'اختبار كلام لتحديد المستوى', level: 'intermediate', mode: 'placement', role: 'an English examiner', learnerRole: 'yourself', description: 'Eight short questions from B1 to C1. Answer naturally; the examiner decides your level at the end.' };
+}
+function startWeekly() { startSession(weeklyScenario()); }
+
+function renderUnitCard() {
+  const u = currentUnit();
+  const prof = store.profile;
+  $('#unit-card-level').hidden = !prof.level; $('#unit-card-level').textContent = prof.level || '';
+  $('#btn-unit-open').onclick = () => showView('path');
+  $('#btn-weekly').hidden = !prof.level;
+  $('#btn-weekly').textContent = weeklyDue() ? '📝 التقييم الأسبوعي (مستحق)' : '📝 التقييم الأسبوعي';
+  $('#btn-weekly').onclick = startWeekly;
+  if (!u) {
+    $('#unit-card-eyebrow').textContent = 'منهجك المهني (B1+ → C1)';
+    $('#unit-card-title').textContent = 'حدّد مستواك عشان نبدأ المنهج';
+    $('#unit-card-sub').textContent = '18 وحدة مفصّلة على شغلك: قواعد، مفردات، سيناريوهات، وتقييم أسبوعي بمعايير IELTS.';
+    $('#unit-card-progress').hidden = true;
+    $('#btn-unit-main').textContent = 'ابدأ اختبار تحديد المستوى'; $('#btn-unit-main').onclick = startPlacement;
+    return;
+  }
+  const st = unitStats(u);
+  const idx = ALL_UNITS.findIndex(x => x.id === u.id) + 1;
+  $('#unit-card-eyebrow').textContent = `وحدتك الحالية · ${idx}/${ALL_UNITS.length}`;
+  $('#unit-card-title').textContent = `${u.title} — ${u.ar}`;
+  $('#unit-card-sub').textContent = `${st.done}/${st.total} سيناريو` + (st.assessed != null ? ` · اختبار الوحدة ${st.assessed}%` : ' · اختبار الوحدة لسه') + ` · قاعدة: ${u.grammar.title}`;
+  $('#unit-card-progress').hidden = false; $('#unit-card-progress i').style.width = `${Math.round(((st.done + (st.passed ? 1 : 0)) / (st.total + 1)) * 100)}%`;
+  const next = nextScenarioInUnit(u);
+  $('#btn-unit-main').textContent = next ? (next.assessment ? '🏁 اختبار الوحدة' : `${next.emoji} ${next.title}`) : 'افتح الوحدة';
+  $('#btn-unit-main').onclick = () => next ? startSession(next) : openUnit(u.id);
+}
+
+function openUnit(id) { openUnitId = id; showView('unit'); }
+
+function renderPath() {
+  const prof = store.profile;
+  const cur = currentUnit();
+  $('#path-level').hidden = !prof.level; $('#path-level').textContent = prof.level || '';
+  const st = $('#path-status'); st.innerHTML = '';
+  if (!prof.level) {
+    st.append(el('div', { class: 'eyebrow', text: 'ابدأ هنا' }), el('p', { text: 'المنهج مبني على CEFR (B1+ → B2 → C1) ومفصّل على شغلك كـ ' + learnerJob() + '. كل وحدة: هدف، قاعدة، مفردات، 4 سيناريوهات، واختبار وحدة. أول خطوة: اختبار تحديد المستوى (15 سؤال + اختبار كلام اختياري).' }),
+      el('button', { class: 'btn primary block', onclick: startPlacement }, 'ابدأ اختبار تحديد المستوى'));
+  } else {
+    const doneUnits = ALL_UNITS.filter(u => unitStats(u).complete).length;
+    const lastW = lastAssessment('weekly');
+    st.append(el('div', { class: 'eyebrow', text: `مستواك: ${prof.level} · ${doneUnits}/${ALL_UNITS.length} وحدة مكتملة` }),
+      el('b', { text: cur ? `الوحدة الحالية: ${cur.title}` : '' }),
+      el('div', { class: 'progress' }, [el('i', { style: `width:${Math.round(doneUnits / ALL_UNITS.length * 100)}%` })]),
+      el('p', { class: 'muted small', text: lastW ? `آخر تقييم أسبوعي: ${new Date(lastW.at).toLocaleDateString('ar-EG')} · Band ${lastW.overall} (${lastW.cefr})` : 'لسه ما عملتش تقييم أسبوعي.' }),
+      el('div', { class: 'row gap wrap' }, [
+        el('button', { class: 'btn primary', onclick: startWeekly }, weeklyDue() ? '📝 التقييم الأسبوعي (مستحق)' : '📝 التقييم الأسبوعي'),
+        el('button', { class: 'btn', onclick: () => cur && openUnit(cur.id) }, 'افتح الوحدة الحالية'),
+        el('button', { class: 'btn small', onclick: startPlacement }, 'إعادة تحديد المستوى'),
+      ]));
+  }
+  const box = $('#path-levels'); box.innerHTML = '';
+  for (const lv of PATH) {
+    const lvDone = lv.units.filter(u => unitStats(u).complete).length;
+    box.append(el('div', { class: 'level-head' }, [el('span', { class: 'dot', style: `background:${lv.color}` }), el('h3', { text: lv.title }), el('span', { class: 'muted', text: `${lvDone}/${lv.units.length}` })]));
+    lv.units.forEach((u, i) => {
+      const s = unitStats(u);
+      const cls = 'unit-row' + (cur?.id === u.id ? ' current' : s.complete ? ' done' : '');
+      box.append(el('div', { class: cls, onclick: () => openUnit(u.id) }, [
+        el('div', { class: 't' }, [el('span', { class: 'n', text: `${i + 1}.` }), u.title, s.complete ? ' ✅' : cur?.id === u.id ? ' ▶' : '']),
+        el('div', { class: 'd', text: `${u.ar} · ${u.grammar.title}` }),
+        el('div', { class: 'progress' }, [el('i', { style: `width:${Math.round(((s.done + (s.passed ? 1 : 0)) / (s.total + 1)) * 100)}%; background:${lv.color}` })]),
+      ]));
+    });
+  }
+  const al = $('#path-assessments'); al.innerHTML = '';
+  const list = store.assessments.filter(a => a.kind !== 'placement' || a.overall);
+  if (!list.length) { al.append(el('div', { class: 'empty', text: 'التقييمات بتظهر هنا بعد أول تقييم أسبوعي أو اختبار وحدة.' })); return; }
+  const graded = list.filter(a => a.overall);
+  if (graded.length >= 2) al.append(el('div', { class: 'card' }, [el('div', { class: 'eyebrow', text: 'تطور الـ Band (آخر 12 تقييم)' }), el('div', { class: 'trend' }, graded.slice(-12).map(a => el('i', { class: a.kind, style: `height:${Math.max(6, a.overall / 9 * 100)}%`, title: `${a.overall}` })))]));
+  for (const a of list.slice().reverse()) {
+    const sess = store.sessions.find(x => x.id === a.sessionId);
+    al.append(el('div', { class: 'assess-row', onclick: () => sess && showReport(sess) }, [
+      el('div', { class: 'em', text: a.kind === 'weekly' ? '📝' : a.kind === 'unit' ? '🏁' : '🎯' }),
+      el('div', {}, [el('div', { class: 't', text: a.kind === 'weekly' ? 'تقييم أسبوعي' : a.kind === 'unit' ? `اختبار وحدة: ${unitById(a.unitId)?.title || ''}` : 'اختبار تحديد المستوى' }), el('div', { class: 'd', text: new Date(a.at).toLocaleDateString('ar-EG') + (a.unitScore != null ? ` · ${a.unitScore}%` : '') })]),
+      el('div', { class: 'sc' }, [el('b', { text: a.overall ? String(a.overall) : a.cefr || '' }), el('small', { text: a.overall ? `Band · ${a.cefr}` : '' })]),
+    ]));
+  }
+}
+
+function renderUnit(id) {
+  const u = unitById(id); if (!u) { showView('path'); return; }
+  const s = unitStats(u); const p = store.unitProgress(u.id);
+  const cur = currentUnit();
+  $('#unit-title').textContent = `${u.level} · ${u.title}`; $('#unit-ar').textContent = u.ar;
+  const b = $('#unit-body'); b.innerHTML = '';
+  b.append(el('div', { class: 'card' }, [
+    el('div', { class: 'eyebrow', text: `🎯 الهدف (can-do) · ${s.done}/${s.total} سيناريو · اختبار الوحدة ${s.assessed != null ? s.assessed + '%' : 'لسه'}` }),
+    el('div', { class: 'goal' }, [el('div', { class: 'en', text: u.goal }), el('div', { class: 'muted small', text: u.goalAr })]),
+    el('div', { class: 'progress' }, [el('i', { style: `width:${Math.round(((s.done + (s.passed ? 1 : 0)) / (s.total + 1)) * 100)}%` })]),
+    cur?.id !== u.id ? el('button', { class: 'btn small', style: 'margin-top:10px', onclick: () => { store.setProfile({ unitId: u.id, level: u.level, placementAt: store.profile.placementAt || Date.now() }); store.setSettings({ level: LEVEL_FROM_CEFR[u.level] }); toast('بقت وحدتك الحالية'); renderUnit(u.id); } }, 'اجعلها وحدتي الحالية') : null,
+  ]));
+  b.append(el('div', { class: 'card' }, [
+    el('div', { class: 'eyebrow', text: '📐 القاعدة المستهدفة' }),
+    el('b', { text: u.grammar.title, dir: 'ltr', style: 'display:block;text-align:left' }),
+    el('p', { class: 'muted small', text: u.grammar.ar }),
+    ...u.grammar.examples.map(x => el('div', { class: 'grammar-ex', text: x })),
+  ]));
+  const known = new Set(store.knownWords().map(w => w.toLowerCase()));
+  b.append(el('div', { class: 'card' }, [
+    el('div', { class: 'row between' }, [el('div', { class: 'eyebrow', text: `🧠 المفردات (${u.vocab.length})` }), el('button', { class: 'btn small', onclick: () => { const n = store.addVocab(u.vocab.map(v => ({ word: v.word, meaning: v.meaning, example: '' }))); toast(n ? `اتضافت ${n} كلمة للمراجعة` : 'كل الكلمات موجودة بالفعل'); renderUnit(u.id); updateDueBadge(); } }, 'أضف الكل للمراجعة')]),
+    el('div', { class: 'vocab-grid' }, u.vocab.map(v => el('span', { class: 'vchip' + (known.has(v.word.toLowerCase()) ? ' saved' : ''), onclick: () => { store.addVocab([{ word: v.word, meaning: v.meaning, example: '' }]); toast('اتحفظت: ' + v.word); renderUnit(u.id); } }, [v.word, el('small', { text: v.meaning })]))),
+  ]));
+  const sl = el('div');
+  sl.append(el('h3', { class: 'section-title', text: 'السيناريوهات' }));
+  for (const sc of u.scenarios) {
+    const done = p.done.includes(sc.id);
+    sl.append(el('div', { class: 'scn-row' + (done ? ' done' : ''), onclick: () => startSession(sc) }, [el('div', { class: 'em', text: sc.emoji }), el('div', {}, [el('div', { class: 't', text: sc.title }), el('div', { class: 'd', text: sc.ar + ' — ' + sc.description })]), el('div', { class: 'chk', text: done ? '✅' : '▶' })]));
+  }
+  sl.append(el('div', { class: 'scn-row assess', onclick: () => startSession(u.assessment) }, [el('div', { class: 'em', text: '🏁' }), el('div', {}, [el('div', { class: 't', text: u.assessment.title }), el('div', { class: 'd', text: u.assessment.ar + ' — ' + u.assessment.description + (s.done < s.total ? ' (يفضّل تخلص السيناريوهات الأول)' : '') })]), el('div', { class: 'chk', text: s.passed ? '✅' : s.assessed != null ? `${s.assessed}%` : '▶' })]));
+  b.append(sl);
+}
+
+// ----- placement quiz -----
+let quiz = null;
+function startPlacement() {
+  quiz = { i: 0, correct: { B1: 0, B2: 0, C1: 0 }, locked: false };
+  showView('placement');
+  renderQuiz();
+}
+function renderQuiz() {
+  const q = PLACEMENT_QUIZ[quiz.i];
+  $('#pl-counter').textContent = `${Math.min(quiz.i + 1, PLACEMENT_QUIZ.length)}/${PLACEMENT_QUIZ.length}`;
+  $('#pl-progress i').style.width = `${Math.round(quiz.i / PLACEMENT_QUIZ.length * 100)}%`;
+  const b = $('#pl-body'); b.innerHTML = '';
+  if (!q) return renderQuizResult();
+  b.append(el('div', { class: 'card' }, [
+    el('div', { class: 'eyebrow', text: `سؤال ${quiz.i + 1} · مستوى ${q.level}` }),
+    el('div', { class: 'quiz-q', text: q.q }),
+    el('div', { class: 'quiz-opts' }, q.options.map((o, k) => el('button', { class: 'btn', onclick: (e) => answerQuiz(k, e.currentTarget) }, o))),
+  ]));
+}
+function answerQuiz(k, btn) {
+  if (quiz.locked) return; quiz.locked = true;
+  const q = PLACEMENT_QUIZ[quiz.i];
+  const right = k === q.answer;
+  if (right) quiz.correct[q.level]++;
+  btn.classList.add(right ? 'right' : 'wrong');
+  if (!right) $$('#pl-body .quiz-opts .btn')[q.answer].classList.add('right');
+  setTimeout(() => { quiz.i++; quiz.locked = false; renderQuiz(); }, right ? 450 : 1200);
+}
+function renderQuizResult() {
+  const level = placementLevel(quiz.correct);
+  const total = quiz.correct.B1 + quiz.correct.B2 + quiz.correct.C1;
+  store.setProfile({ placementQuiz: { level, correct: quiz.correct, at: Date.now() } });
+  const b = $('#pl-body');
+  const pick = (lv) => { setLevel(lv); store.setProfile({ placementAt: Date.now() }); toast(`مستواك اتحدد: ${lv}`); showView('path'); };
+  b.append(el('div', { class: 'card center' }, [
+    el('div', { class: 'eyebrow', text: `جاوبت ${total}/15 صح · B1: ${quiz.correct.B1}/5 · B2: ${quiz.correct.B2}/5 · C1: ${quiz.correct.C1}/5` }),
+    el('div', { class: 'result-level', text: level }),
+    el('p', { class: 'muted', text: CEFR[level]?.en || '' }),
+    el('p', { class: 'muted small', text: 'ده تقدير من القواعد بس. الأدق إنك تعمل اختبار الكلام (8 أسئلة مع المدرّب) وهو اللي يحدد مستواك النهائي.' }),
+    el('div', { class: 'row gap wrap', style: 'justify-content:center' }, [
+      el('button', { class: 'btn primary', onclick: () => { setLevel(level); startSession(placementScenario()); } }, '🎙️ اختبار الكلام (8 أسئلة)'),
+      el('button', { class: 'btn', onclick: () => pick(level) }, `ابدأ من ${level} مباشرة`),
+    ]),
+    el('div', { class: 'chips', style: 'justify-content:center;margin-top:12px' }, ['B1', 'B2', 'C1'].map(lv => el('button', { class: 'chip' + (lv === level ? ' active' : ''), onclick: () => pick(lv) }, `ابدأ من ${lv}`))),
+  ]));
+}
+function finishPlacement(sess) {
+  const pl = sess.placement;
+  const level = pl?.level || store.profile.placementQuiz?.level || 'B1';
+  setLevel(level, firstUnitOfLevel(level).id);
+  store.setProfile({ placementAt: Date.now(), unitId: firstUnitOfLevel(level).id });
+  if (pl) store.addAssessment({ id: uid(), at: Date.now(), kind: 'placement', unitId: null, level, bands: { fluency: pl.fluency, lexical: pl.vocabulary, grammar: pl.grammar }, overall: null, cefr: level, unitScore: null, summary: pl.summary || '', strengths: [], improve: [], sessionId: sess.id });
+  return { score: null, summary: pl ? `مستواك: ${level}. ${pl.summary || ''}` : `الاختبار اتقطع قبل النهاية، فاتحدد المستوى من اختبار القواعد: ${level}.`, strengths: [], mistakes: [], tips: [`هتبدأ من وحدة "${firstUnitOfLevel(level).title}".`], phrases: [] };
+}
+
+async function gradeAssessment(sess) {
+  const kind = sess.mode === 'assess' ? 'weekly' : 'unit';
+  const unit = sess.unitId ? unitById(sess.unitId) : currentUnit();
+  const level = unit?.level || store.profile.level || 'B1';
+  const transcript = sess.messages.filter(m => !m.hidden).map(m => `${m.role === 'user' ? 'Learner' : 'Examiner'}: ${m.text}`).join('\n');
+  const raw = await ask({ system: assessmentReportPrompt({ level, unit: kind === 'unit' ? unit : null, kind }), messages: [{ role: 'user', content: 'TRANSCRIPT:\n' + transcript + '\n\nWrite the assessment report JSON now.' }] });
+  const d = extractJSON(raw);
+  if (!d?.bands) return { score: null, summary: raw.trim(), strengths: [], mistakes: [], tips: [], phrases: [] };
+  const num = (x) => (x === null || x === undefined || x === '' ? null : Number(x));
+  const bands = { fluency: num(d.bands.fluency), lexical: num(d.bands.lexical), grammar: num(d.bands.grammar), task: num(d.bands.task) };
+  const vals = Object.values(bands).filter(x => x != null);
+  const overall = num(d.overall) ?? (vals.length ? Math.round(vals.reduce((a, x) => a + x, 0) / vals.length * 2) / 2 : null);
+  const a = { id: uid(), at: Date.now(), kind, unitId: kind === 'unit' ? unit?.id : (unit?.id || null), level, bands, overall, cefr: d.cefr || level, unitScore: num(d.unitScore), summary: d.summary || '', strengths: d.strengths || [], improve: d.improve || [], nextFocus: d.nextFocus || '', sessionId: sess.id };
+  store.addAssessment(a);
+  sess.assessment = a;
+  if (kind === 'unit' && unit) {
+    store.setUnitAssessed(unit.id, a.unitScore ?? Math.round((overall || 0) / 9 * 100));
+    maybeAdvanceUnit(unit.id);
+  }
+  return { score: overall ? Math.round(overall / 9 * 10) : null, summary: a.summary, strengths: a.strengths, mistakes: (a.improve || []).map(x => ({ original: x.example || '', corrected: x.fix || '', note: x.point || '' })), tips: a.nextFocus ? [a.nextFocus] : [], phrases: [] };
+}
+function bandEl(label, v) { return el('div', { class: 'band' }, [el('b', { text: v == null ? '—' : String(v) }), el('span', { text: label })]); }
+function assessmentCard(a) {
+  return el('div', { class: 'card' }, [
+    el('div', { class: 'eyebrow', text: (a.kind === 'weekly' ? '📝 التقييم الأسبوعي' : '🏁 اختبار الوحدة') + ` · Band ${a.overall ?? '—'} · ${a.cefr}` + (a.unitScore != null ? ` · ${a.unitScore}%` : '') }),
+    el('div', { class: 'bands' }, [bandEl('طلاقة', a.bands.fluency), bandEl('مفردات', a.bands.lexical), bandEl('قواعد', a.bands.grammar), bandEl('المهمة', a.bands.task)]),
+    a.kind === 'unit' && a.unitScore != null ? el('p', { class: 'muted small', text: a.unitScore >= PASS_SCORE ? '✅ عدّيت الوحدة.' : `تحتاج ${PASS_SCORE}% عشان تعدّي الوحدة. راجع القاعدة والمفردات وأعد الاختبار.` }) : null,
+  ]);
+}
+
 // ---------- chat ----------
 let session = null;
 let busy = false;
@@ -235,7 +490,7 @@ async function startSession(scenario, { drive = false, minutes = null, quiet = f
   session = store.addSession({
     id: uid(), scenarioId: scenario.id, scenario, title: scenario.title, emoji: scenario.emoji, mode: scenario.mode || 'scenario',
     startedAt: Date.now(), endedAt: null, messages: [], report: null, usage: emptyUsage(),
-    plannedMin: mins, focus: weeklyFocus(), ...extra,
+    plannedMin: mins, focus: weeklyFocus(), unitId: scenario.unitId || null, assessment: !!scenario.assessment, ...extra,
   });
   showView('chat');
   if (drive) showDrive();
@@ -260,13 +515,17 @@ function systemFor(sess) {
   const spoken = callMode && effectiveCorrectionMode() === 'spoken';
   if (sess.mode === 'listen') return listeningSystemPrompt({ level: s.level, topic: sess.scenario.topic, learnerName: s.name });
   if (sess.mode === 'vocab') return vocabQuizSystemPrompt({ level: s.level, words: sess.quizWords || [], learnerName: s.name });
+  const turns = sess.messages.filter(m => m.role === 'user' && !m.hidden).length;
+  if (sess.mode === 'placement') return placementSystemPrompt({ learnerName: s.name, job: learnerJob(), quizLevel: store.profile.placementQuiz?.level, turns });
+  if (sess.mode === 'assess') return assessmentSystemPrompt({ level: store.profile.level || 'B1', learnerName: s.name, job: learnerJob(), unit: currentUnit(), turns });
   let timing = '';
   if (sess.plannedMin) {
     const elapsed = Math.floor((Date.now() - sess.startedAt) / 60000);
     const left = sess.plannedMin - elapsed;
     timing = `the session is planned for ${sess.plannedMin} minutes; ${elapsed} have passed. ` + (left <= 0 ? 'Time is up: say a warm goodbye now, in one or two sentences, and do not ask another question.' : left <= 2 ? 'Start wrapping up naturally.' : 'Keep the conversation going.');
   }
-  return coachSystemPrompt({ scenario: sess.scenario, level: s.level, learnerName: s.name, knownWords: store.knownWords(), focus: sess.focus ? FOCUS_EN[sess.focus] : '', timing, spokenCorrections: spoken });
+  const unit = sess.unitId ? unitById(sess.unitId) : null;
+  return coachSystemPrompt({ scenario: sess.scenario, level: s.level, learnerName: s.name, knownWords: store.knownWords(), focus: sess.focus ? FOCUS_EN[sess.focus] : '', timing, spokenCorrections: spoken, unit, job: unit || sess.scenarioId === 'free' ? learnerJob() : '', assessment: !!sess.assessment, turns });
 }
 function effectiveCorrectionMode() {
   const m = store.settings.correctionMode || 'screen';
@@ -379,8 +638,10 @@ async function sendToCoach(text, { hidden = false } = {}) {
       const card = store.vocab.find(v => v.word.toLowerCase() === String(data.grade.word).toLowerCase());
       if (card) { store.updateVocab(card.id, schedule(card, data.grade.result === 'correct' ? 2 : 0)); session.quizResults = session.quizResults || []; session.quizResults.push(data.grade.result); }
     }
-    const finished = (session.mode === 'vocab' && data?.done === true) || (session.plannedMin && Date.now() - session.startedAt >= session.plannedMin * 60000 && !hidden);
-    store.updateSession(session.id, { messages: session.messages, quizResults: session.quizResults });
+    if (session.mode === 'placement' && data?.placement?.level) session.placement = data.placement;
+    const gradedMode = session.mode === 'vocab' || session.mode === 'placement' || session.mode === 'assess' || session.assessment;
+    const finished = (gradedMode && data?.done === true && !hidden) || (session.plannedMin && Date.now() - session.startedAt >= session.plannedMin * 60000 && !hidden);
+    store.updateSession(session.id, { messages: session.messages, quizResults: session.quizResults, placement: session.placement });
     typing.remove();
     lastCoachText = reply; $('#drive-coach').textContent = reply;
     // re-render the user's bubble with its correction
@@ -396,8 +657,8 @@ async function sendToCoach(text, { hidden = false } = {}) {
       if (finished) { finishAfterReply = true; } else resumeCall = true; // listening restarts in finally, once busy is cleared
     } else if (store.settings.autoSpeak && speech.canSpeak()) {
       speech.speak(reply, { rate: store.settings.ttsRate, onState: (st) => setStatus(st === 'speaking' ? '🔊 بيتكلم…' : '') });
-      if (finished) finishAfterReply = true;
     }
+    if (finished) finishAfterReply = true;
   } catch (e) {
     typing.remove();
     session.messages.pop(); // drop the unanswered user message so it can be resent
@@ -465,12 +726,17 @@ async function endSession(sess = session, { silent = false } = {}) {
       sess.report = { score: r.length ? Math.round(ok / r.length * 10) : null, summary: `راجعت ${r.length} كلمة وعرفت ${ok} منها.`, strengths: [], mistakes: [], tips: ok < r.length ? ['الكلمات اللي غلطت فيها هترجعلك بكرة في المراجعة.'] : [], phrases: [] };
     } else if (sess.mode === 'shadow') {
       sess.report = sess.report || { score: null, summary: 'تمرين تكرار.', strengths: [], mistakes: [], tips: [], phrases: [] };
+    } else if (sess.mode === 'placement') {
+      sess.report = finishPlacement(sess);
+    } else if (sess.mode === 'assess' || sess.assessment) {
+      sess.report = await gradeAssessment(sess);
     } else {
       const transcript = sess.messages.filter(m => !m.hidden).map(m => `${m.role === 'user' ? 'Learner' : 'Coach'}: ${m.text}`).join('\n');
       const raw = await ask({ system: summarySystemPrompt(store.settings.level), messages: [{ role: 'user', content: 'TRANSCRIPT:\n' + transcript + '\n\nWrite the report JSON now.' }] });
       sess.report = extractJSON(raw) || { score: null, summary: raw.trim(), strengths: [], mistakes: [], tips: [], phrases: [] };
     }
-    store.updateSession(sess.id, { report: sess.report });
+    store.updateSession(sess.id, { report: sess.report, assessment: sess.assessment, placement: sess.placement });
+    if (sess.unitId && !sess.assessment && userTurns.length >= 3) { store.markScenarioDone(sess.unitId, sess.scenarioId); maybeAdvanceUnit(sess.unitId); }
   } catch (e) {
     toast('التقرير متعملش: ' + errText(e), 4000);
   } finally {
@@ -509,6 +775,8 @@ function showReport(sess) {
     el('p', { class: 'muted', text: r?.summary || 'مفيش تقرير للجلسة دي.' }),
     el('p', { class: 'muted small', text: `⏱️ ${fmtDuration((sess.endedAt || Date.now()) - sess.startedAt)} · 💰 ${fmtUSD(sess.usage?.cost || 0)}${fmtLocal(sess.usage?.cost || 0, store.settings) ? ' ≈ ' + fmtLocal(sess.usage?.cost || 0, store.settings) : ''}` }),
   ]));
+  if (sess.assessment) body.append(assessmentCard(sess.assessment));
+  if (sess.placement) body.append(el('div', { class: 'card center' }, [el('div', { class: 'eyebrow', text: 'نتيجة اختبار الكلام' }), el('div', { class: 'result-level', text: sess.placement.level }), el('div', { class: 'bands' }, [bandEl('طلاقة', sess.placement.fluency), bandEl('مفردات', sess.placement.vocabulary), bandEl('قواعد', sess.placement.grammar), bandEl('المستوى', sess.placement.level)])]));
   if (r?.strengths?.length) body.append(el('div', { class: 'card' }, [el('div', { class: 'eyebrow', text: '✅ نقاط قوة' }), el('ul', { class: 'report-list' }, r.strengths.map(s => el('li', { text: s })))]));
   if (r?.mistakes?.length) body.append(el('div', { class: 'card' }, [el('div', { class: 'eyebrow', text: '✏️ أهم الأخطاء' }), ...r.mistakes.map(m => el('div', { class: 'mistake' }, [
     el('div', { class: 'en' }, [el('span', { class: 'orig', text: m.original || '' }), ' → ', el('span', { class: 'fix', text: m.corrected || '' })]),
@@ -567,7 +835,7 @@ function setDriveState(text, cls = '') {
   d.textContent = text; d.className = 'drive-state ' + cls;
 }
 async function startDrive(minutes) {
-  const sc = scenarioForToday(store.settings.level);
+  const sc = todayScenario();
   await startSession(sc, { drive: true, minutes, quiet: true });
 }
 
@@ -1197,6 +1465,9 @@ function renderSettings() {
   $('#btn-models').hidden = !p.needsModel;
   $('#test-result').textContent = '';
   $('#s-name').value = s.name; $('#s-level').value = s.level;
+  $('#s-job').value = s.job || ''; $('#s-job').placeholder = JOB_DEFAULT;
+  const prof = store.profile;
+  $('#s-placement-note').textContent = prof.level ? `مستواك في المنهج: ${prof.level} (اتحدد ${new Date(prof.placementAt).toLocaleDateString('ar-EG')}). تقدر تعيد اختبار تحديد المستوى من صفحة المنهج.` : 'لسه ما حددتش مستواك في المنهج: افتح صفحة المنهج وابدأ اختبار تحديد المستوى.';
   $('#s-autospeak').checked = s.autoSpeak; $('#s-autosend').checked = s.autoSend; $('#s-showar').checked = s.showArabic;
   $('#s-callmode').checked = !!s.callMode;
   $('#s-correction').value = s.correctionMode || 'screen';
@@ -1236,6 +1507,7 @@ function bindSettings() {
   $('#s-model').oninput = (e) => { const m = { ...store.settings.models, [store.settings.provider]: e.target.value }; store.setSettings({ models: m }); };
   $('#s-name').oninput = (e) => store.setSettings({ name: e.target.value.trim() });
   $('#s-level').onchange = (e) => store.setSettings({ level: e.target.value });
+  $('#s-job').oninput = (e) => store.setSettings({ job: e.target.value.trim() });
   $('#s-autospeak').onchange = (e) => store.setSettings({ autoSpeak: e.target.checked });
   $('#s-autosend').onchange = (e) => store.setSettings({ autoSend: e.target.checked });
   $('#s-callmode').onchange = (e) => store.setSettings({ callMode: e.target.checked });

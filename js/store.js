@@ -31,7 +31,10 @@ const DEFAULTS = {
     fxRate: '', fxLabel: 'ج.م',
     showArabic: true,
     onboarded: false,
+    job: '',               // the learner's job, used to personalise the curriculum (empty = default)
   },
+  profile: { level: null, placementAt: null, placementQuiz: null, unitId: null, unitProgress: {} }, // curriculum progress: unitProgress[unitId] = {done:[scenarioId], assessed:<0-100>}
+  assessments: [], // {id, at, kind:'weekly'|'unit'|'placement', unitId, level, bands:{...}, overall, cefr, summary, strengths:[], improve:[], sessionId}
   sessions: [],   // {id, scenarioId, title, emoji, startedAt, endedAt, messages:[], report}
   vocab: [],      // {id, word, meaning, example, addedAt, due, interval, reps, ease, lapses}
   streak: { current: 0, best: 0, lastDay: null },
@@ -50,6 +53,7 @@ function load() {
       ...structuredClone(DEFAULTS),
       ...parsed,
       settings: { ...DEFAULTS.settings, ...(parsed.settings || {}) },
+      profile: { ...DEFAULTS.profile, ...(parsed.profile || {}) },
     };
   } catch {
     return structuredClone(DEFAULTS);
@@ -103,6 +107,15 @@ export const store = {
   deleteVocab(id) { state.vocab = state.vocab.filter(v => v.id !== id); save(); },
   knownWords() { return state.vocab.map(v => v.word); },
 
+  get profile() { return state.profile; },
+  setProfile(patch) { Object.assign(state.profile, patch); save(); },
+  unitProgress(unitId) { return (state.profile.unitProgress || {})[unitId] || { done: [], assessed: null }; },
+  _ensureUnit(unitId) { const up = state.profile.unitProgress || (state.profile.unitProgress = {}); return up[unitId] || (up[unitId] = { done: [], assessed: null }); },
+  markScenarioDone(unitId, scenarioId) { const p = this._ensureUnit(unitId); if (!p.done.includes(scenarioId)) p.done.push(scenarioId); save(); },
+  setUnitAssessed(unitId, score) { this._ensureUnit(unitId).assessed = score; save(); },
+  get assessments() { return state.assessments; },
+  addAssessment(a) { state.assessments.push(a); if (state.assessments.length > 100) state.assessments = state.assessments.slice(-100); save(); return a; },
+
   get misc() { return state.misc; },
   getExtra(k) { return (state.extra || {})[k]; },
   setExtra(k, v) { state.extra = state.extra || {}; state.extra[k] = v; save(); },
@@ -130,7 +143,7 @@ export const store = {
   importJSON(text) {
     const parsed = JSON.parse(text);
     if (!parsed || typeof parsed !== 'object') throw new Error('bad file');
-    state = { ...structuredClone(DEFAULTS), ...parsed, settings: { ...DEFAULTS.settings, ...(parsed.settings || {}) } };
+    state = { ...structuredClone(DEFAULTS), ...parsed, settings: { ...DEFAULTS.settings, ...(parsed.settings || {}) }, profile: { ...DEFAULTS.profile, ...(parsed.profile || {}) } };
     save();
   },
   reset() { state = structuredClone(DEFAULTS); save(); },

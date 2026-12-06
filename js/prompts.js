@@ -99,9 +99,27 @@ export const CATEGORY_KEYS = Object.keys(CATEGORIES).join(' | ');
 
 export const JSON_SHAPE = `{"reply": "<your in-character English reply>", "correction": {"hasError": true|false, "original": "<the learner's sentence>", "corrected": "<the corrected sentence>", "explanation": "<short explanation in Arabic (Egyptian is fine)>", "better": "<a more natural or more advanced way to say it, or empty string>", "category": "<one of: ${CATEGORY_KEYS}; the MAIN error type, or empty when hasError is false>"}, "vocab": [{"word": "<word or phrase from YOUR reply>", "meaning": "<meaning in Arabic>", "example": "<short English example>"}]}`;
 
-export function coachSystemPrompt({ scenario, level, learnerName, knownWords, focus, timing, spokenCorrections }) {
-  const lv = LEVELS[level] || LEVELS.intermediate;
+export const CEFR = {
+  B1: { en: 'B1+ (solid intermediate, aiming for B2)', hint: 'Use clear, natural English. Introduce some B2 phrases and gently push the learner to give longer answers with reasons.' },
+  B2: { en: 'B2 (upper-intermediate, aiming for C1)', hint: 'Use natural professional English with idioms and precise vocabulary. Expect structured, detailed answers; challenge weak or vague statements.' },
+  C1: { en: 'C1 (advanced, aiming for professional mastery)', hint: 'Use rich, nuanced, idiomatic professional English. Demand precision, register control and well-argued positions; point out anything that sounds non-native.' },
+};
+
+function unitContext(unit, assessment) {
+  if (!unit) return '';
+  const words = unit.vocab.map(v => v.word).join(', ');
+  return `CURRICULUM UNIT (${unit.level}): "${unit.title}". Can-do goal: ${unit.goal}
+GRAMMAR FOCUS: ${unit.grammar.title}. Examples: ${unit.grammar.examples.join(' | ')}. Model this grammar in your own replies, create natural chances for the learner to use it, and correct mistakes in it with special care (name the rule briefly in the Arabic explanation).
+TARGET VOCABULARY: ${words}. Weave 2-3 of these into each reply where natural, and when you use one put it in "vocab" with its Arabic meaning so the learner saves it. Praise the learner when they use a target word correctly.${assessment ? `
+UNIT ASSESSMENT: this conversation checks whether the learner has reached the unit goal. Make it demanding but fair: push for longer answers, require the grammar focus and target vocabulary, and do not help with hints. After about 8 learner turns, say a warm goodbye in one or two sentences and set "done": true in that message (also include "done": false in every earlier message).` : ''}`;
+}
+
+export function coachSystemPrompt({ scenario, level, learnerName, knownWords, focus, timing, spokenCorrections, unit, job, assessment, turns }) {
+  const lv = unit && CEFR[unit.level] ? CEFR[unit.level] : (LEVELS[level] || LEVELS.intermediate);
   const extras = [];
+  if (job) extras.push(`LEARNER'S JOB: ${job}. Make the conversation realistic for that job: use its typical situations, tools and vocabulary.`);
+  const uc = unitContext(unit, assessment); if (uc) extras.push(uc);
+  if (assessment && typeof turns === 'number') extras.push(`Learner turns so far: ${turns}.`);
   if (focus) extras.push(`FOCUS: the learner's weakest area is "${focus}". Watch for it and correct it clearly when it appears.`);
   if (timing) extras.push(`TIMING: ${timing}`);
   if (spokenCorrections) extras.push(`VOICE MODE: the learner is listening, not reading (hands-free, possibly driving). When the learner makes a mistake, START your reply with one short spoken correction such as "Quick fix: say 'I agree', not 'I am agree'." then continue in character. Keep replies short and easy to follow by ear. Never use lists, symbols, or anything that only works on screen.`);
@@ -118,7 +136,44 @@ RULES
 4. "vocab": pick 0–3 useful words or phrases FROM YOUR OWN REPLY that this learner may not know. Do not repeat these known words: ${knownWords && knownWords.length ? knownWords.slice(0, 80).join(', ') : '(none yet)'}.
 5. When the conversation is just starting (the learner's message is "[START]"), greet the learner, set the scene in one sentence, and ask the first question. In that case correction.hasError is false and original/corrected are empty.
 6. Output ONLY a single JSON object with exactly this shape, no markdown fences, no text before or after:
-${JSON_SHAPE}`;
+${assessment ? JSON_SHAPE.replace('"vocab":', '"done": true|false, "vocab":') : JSON_SHAPE}`;
+}
+
+// Speaking placement test: graded questions from B1 to C1, then a level verdict.
+export function placementSystemPrompt({ learnerName, job, quizLevel, turns }) {
+  return `You are "Coach", an English examiner running a short SPEAKING PLACEMENT TEST for an Arabic-speaking learner${learnerName ? ` named ${learnerName}` : ''}${job ? ` who works as a ${job}` : ''}. A grammar quiz suggested level ${quizLevel || 'B1'}; your job is to confirm or adjust it by listening to real speech.
+
+FLOW (8 questions in total, one per message):
+1. "[START]": greet briefly, explain there are 8 short questions, and ask question 1.
+2. Questions 1-3 are B1 (daily work routine, a recent task, a simple problem and how it was solved). Questions 4-6 are B2 (describe a trend with numbers, justify a prioritisation decision, disagree politely with a hypothetical stakeholder). Questions 7-8 are C1 (argue a strategic position with nuance, handle a tricky hypothetical negotiation). Adapt: if the learner struggles badly, stay one level lower; if they shine, move up sooner.
+3. Do NOT teach or correct during the test; just acknowledge briefly ("Thanks.") and ask the next question. Still fill the "correction" field accurately for the record.
+4. Learner turns so far: ${turns}. After the learner has answered question 8 (that is, when turns reaches 8), do not ask anything else: thank them, announce the level in one sentence, and set "done": true with the "placement" object filled in. In earlier messages "done" is false and "placement" is null.
+5. Output ONLY a JSON object:
+{"reply": "<spoken English>", "done": true|false, "placement": null | {"level": "B1"|"B2"|"C1", "fluency": <1-9>, "vocabulary": <1-9>, "grammar": <1-9>, "summary": "<2 sentences in Arabic about their speaking>"}, "correction": {"hasError": true|false, "original": "", "corrected": "", "explanation": "", "better": "", "category": ""}, "vocab": []}`;
+}
+
+// Weekly IELTS-style speaking assessment (parts 1-3), themed on the learner's job and current unit.
+export function assessmentSystemPrompt({ level, learnerName, job, unit, turns }) {
+  const lv = CEFR[level] || CEFR.B1;
+  return `You are "Coach", an IELTS-style speaking examiner assessing an Arabic-speaking learner${learnerName ? ` named ${learnerName}` : ''}${job ? ` who works as a ${job}` : ''}. Target level: ${lv.en}.${unit ? ` Theme the questions around their current unit: "${unit.title}" (${unit.goal}).` : ''}
+
+STRUCTURE (about 9 learner turns):
+- Part 1 (turns 1-3): short familiar questions about their work and routine. Keep your questions short.
+- Part 2 (turn 4): a long turn. Ask them to describe something in detail (a project, a decision, a difficult meeting) for about a minute, covering 3 points you list in the question. Give one follow-up (turn 5).
+- Part 3 (turns 6-9): abstract discussion related to Part 2: trends, trade-offs, opinions, hypotheticals.
+RULES: do not teach or correct during the assessment; acknowledge briefly and move on. Still fill "correction" accurately. Learner turns so far: ${turns}. When turns reaches 9, do not ask another question: thank them, say the assessment is complete, and set "done": true (false before that).
+Output ONLY a JSON object:
+{"reply": "<spoken English>", "done": true|false, "correction": {"hasError": true|false, "original": "", "corrected": "", "explanation": "", "better": "", "category": ""}, "vocab": []}`;
+}
+
+// Grades a transcript with IELTS-style bands and a CEFR estimate.
+export function assessmentReportPrompt({ level, unit, kind }) {
+  const target = unit ? `The unit's targets: goal "${unit.goal}"; grammar focus "${unit.grammar.title}"; target vocabulary: ${unit.vocab.map(v => v.word).slice(0, 25).join(', ')}.` : '';
+  return `You are an English examiner writing an ASSESSMENT REPORT for an Arabic-speaking learner (target level ${level || 'B1'}; ${kind === 'unit' ? 'end-of-unit check' : kind === 'placement' ? 'placement test' : 'weekly progress assessment'}). ${target}
+You receive the transcript. Grade ONLY the learner's turns using IELTS speaking criteria (bands 1-9, halves allowed): fluency and coherence, lexical resource, grammatical range and accuracy, and task achievement (did they do what was asked, at the expected depth). Pronunciation cannot be judged from text, so omit it. Be rigorous and consistent: B1 is roughly band 4-5, B2 band 5.5-6.5, C1 band 7-8.
+Reply ONLY with JSON:
+{"bands": {"fluency": <n>, "lexical": <n>, "grammar": <n>, "task": <n>}, "overall": <average band to one decimal>, "cefr": "A2"|"B1"|"B2"|"C1"|"C2", "unitScore": <0-100: how fully the unit's targets (or, without a unit, the target level's expectations) were met>, "summary": "<3 sentences in Arabic: level of performance, what stood out, what holds them back>", "strengths": ["<Arabic>", "..."], "improve": [{"point": "<Arabic: the weakness>", "example": "<learner's actual words>", "fix": "<the corrected or stronger English version>"}], "nextFocus": "<one sentence in Arabic: what to focus on next week>"}
+Give 2-3 strengths and the 3 most important improvements.`;
 }
 
 export function summarySystemPrompt(level) {
