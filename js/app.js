@@ -1,10 +1,11 @@
 import { SCENARIOS, LEVELS, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt } from './prompts.js';
-import { PROVIDERS, getProvider, providerList, extractJSON, ProviderError } from './providers.js';
+import { PROVIDERS, getProvider, providerList, extractJSON, ProviderError, lastUsage } from './providers.js';
+import { resolvePrices, emptyUsage, addChatUsage, addSttUsage, addTtsUsage, fmtUSD, fmtLocal, fmtDuration } from './costs.js';
 import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -55,6 +56,7 @@ function showView(name) {
   if (name === 'home') renderHome();
   if (name === 'vocab') renderVocab();
   if (name === 'settings') renderSettings();
+  if (name === 'costs') renderCosts();
   if (name === 'chat') openChat();
   if (name === 'scenarios') renderScenarios();
 }
@@ -84,8 +86,30 @@ function providerReady(pid = store.settings.provider) {
 async function ask({ system, messages }) {
   const pid = store.settings.provider;
   const p = getProvider(pid);
-  return p.chat({ system, messages }, providerCfg(pid));
+  const out = await p.chat({ system, messages }, providerCfg(pid));
+  if (lastUsage) recordUsage('chat', lastUsage);
+  return out;
 }
+
+// ---------- cost accounting ----------
+function currentPrices() {
+  const pid = store.settings.provider;
+  return resolvePrices(store.settings, providerCfg(pid).model, pid);
+}
+function usageTarget() {
+  if (session) { if (!session.usage) session.usage = emptyUsage(); return session.usage; }
+  const m = store.misc; for (const k of Object.keys(emptyUsage())) if (m[k] === undefined) m[k] = 0;
+  return m;
+}
+function recordUsage(kind, data) {
+  const prices = currentPrices();
+  const u = usageTarget();
+  if (kind === 'chat') addChatUsage(u, data, prices);
+  else if (kind === 'stt') addSttUsage(u, data.seconds, prices);
+  else if (kind === 'tts') addTtsUsage(u, data.chars, prices);
+  if (session) store.updateSession(session.id, { usage: session.usage }); else store.setSettings({});
+}
+speech.onUsage((ev) => recordUsage(ev.type, ev));
 function errText(e) {
   if (e instanceof ProviderError) return e.message + (e.hint ? ` — ${e.hint}` : '');
   return e?.message || String(e);
@@ -200,7 +224,7 @@ async function startSession(scenario) {
   }
   session = store.addSession({
     id: uid(), scenarioId: scenario.id, scenario, title: scenario.title, emoji: scenario.emoji,
-    startedAt: Date.now(), endedAt: null, messages: [], report: null,
+    startedAt: Date.now(), endedAt: null, messages: [], report: null, usage: emptyUsage(),
   });
   showView('chat');
   await sendToCoach('[START]', { hidden: true });
@@ -401,6 +425,7 @@ function showReport(sess) {
     el('div', { class: 'eyebrow', text: `${sess.emoji} ${sess.title}` }),
     el('div', { class: 'score-big', text: r?.score ? `${r.score}/10` : '—' }),
     el('p', { class: 'muted', text: r?.summary || 'مفيش تقرير للجلسة دي.' }),
+    el('p', { class: 'muted small', text: `⏱️ ${fmtDuration((sess.endedAt || Date.now()) - sess.startedAt)} · 💰 ${fmtUSD(sess.usage?.cost || 0)}${fmtLocal(sess.usage?.cost || 0, store.settings) ? ' ≈ ' + fmtLocal(sess.usage?.cost || 0, store.settings) : ''}` }),
   ]));
   if (r?.strengths?.length) body.append(el('div', { class: 'card' }, [el('div', { class: 'eyebrow', text: '✅ نقاط قوة' }), el('ul', { class: 'report-list' }, r.strengths.map(s => el('li', { text: s })))]));
   if (r?.mistakes?.length) body.append(el('div', { class: 'card' }, [el('div', { class: 'eyebrow', text: '✏️ أهم الأخطاء' }), ...r.mistakes.map(m => el('div', { class: 'mistake' }, [
@@ -582,6 +607,75 @@ function renderVocabList() {
   }
 }
 
+// ---------- costs ----------
+function renderCosts() {
+  const s = store.settings;
+  const now = Date.now();
+  const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+  const monthStart = new Date(dayStart); monthStart.setDate(1);
+  const weekStart = dayStart.getTime() - 6 * 86400000;
+  const sessions = store.sessions.filter(x => x.usage && x.usage.cost >= 0);
+  const at = (x) => x.endedAt || x.startedAt;
+  const sum = (list, k = 'cost') => list.reduce((a, x) => a + (x.usage?.[k] || 0), 0);
+  const total = sum(sessions) + (store.misc.cost || 0);
+  const today = sum(sessions.filter(x => at(x) >= dayStart.getTime()));
+  const week = sum(sessions.filter(x => at(x) >= weekStart));
+  const month = sum(sessions.filter(x => at(x) >= monthStart.getTime()));
+  $('#cost-total-pill').textContent = fmtUSD(total);
+  $('#cost-today').textContent = fmtUSD(today);
+  $('#cost-week').textContent = fmtUSD(week);
+  $('#cost-month').textContent = fmtUSD(month);
+
+  const chat = sum(sessions, 'chatCost') + (store.misc.chatCost || 0);
+  const stt = sum(sessions, 'sttCost') + (store.misc.sttCost || 0);
+  const tts = sum(sessions, 'ttsCost') + (store.misc.ttsCost || 0);
+  const b = $('#cost-breakdown'); b.innerHTML = '';
+  b.append(el('div', { class: 'eyebrow', text: 'الإجمالي: ' + fmtUSD(total) + (fmtLocal(total, s) ? ' ≈ ' + fmtLocal(total, s) : '') }));
+  const pct = (v) => total ? (v / total * 100) : 0;
+  b.append(el('div', { class: 'bar' }, [
+    el('i', { style: `width:${pct(chat)}%;background:#2563eb` }),
+    el('i', { style: `width:${pct(stt)}%;background:#10b981` }),
+    el('i', { style: `width:${pct(tts)}%;background:#f59e0b` }),
+  ]));
+  b.append(el('div', { class: 'legend' }, [
+    el('span', {}, [el('i', { style: 'background:#2563eb' }), `المحادثة ${fmtUSD(chat)}`]),
+    el('span', {}, [el('i', { style: 'background:#10b981' }), `تحويل الكلام ${fmtUSD(stt)}`]),
+    el('span', {}, [el('i', { style: 'background:#f59e0b' }), `النطق ${fmtUSD(tts)}`]),
+  ]));
+  const tokIn = sum(sessions, 'inputTokens') + (store.misc.inputTokens || 0);
+  const tokOut = sum(sessions, 'outputTokens') + (store.misc.outputTokens || 0);
+  const mins = (sum(sessions, 'sttSeconds') + (store.misc.sttSeconds || 0)) / 60;
+  b.append(el('p', { class: 'muted small', text: `${sessions.length} مكالمة · ${Math.round(tokIn / 1000)}K توكن إدخال · ${Math.round(tokOut / 1000)}K إخراج · ${mins.toFixed(1)} دقيقة كلام` }));
+  if (store.misc.cost) b.append(el('p', { class: 'muted small', text: `خارج المكالمات (اختبارات/ترجمة): ${fmtUSD(store.misc.cost)}` }));
+
+  const pr = currentPrices();
+  const pid = store.settings.provider;
+  $('#cost-prices').innerHTML = '';
+  $('#cost-prices').append(el('div', { dir: 'ltr', style: 'text-align:left' }, [
+    el('div', { text: `${providerCfg(pid).model || getProvider(pid).label}: $${pr.chatIn} / 1M in · $${pr.chatOut} / 1M out${pr.chatAuto ? '' : ' (معدّل يدوياً)'}` }),
+    el('div', { text: `${s.sttModel || 'stt'}: $${pr.sttMin} / minute` }),
+    el('div', { text: `${s.ttsModel || 'tts'}: $${pr.ttsK} / 1K chars` }),
+  ]));
+
+  const list = $('#cost-list'); list.innerHTML = '';
+  if (!sessions.length) list.append(el('div', { class: 'empty', text: 'مفيش مكالمات لسه.' }));
+  for (const x of sessions.slice().sort((a, c) => at(c) - at(a))) {
+    const u = x.usage;
+    const parts = [`${fmtDuration((x.endedAt || now) - x.startedAt)}`, `${x.messages.filter(m => m.role === 'user' && !m.hidden).length} رسائل`];
+    if (u.inputTokens || u.outputTokens) parts.push(`${((u.inputTokens + u.outputTokens) / 1000).toFixed(1)}K توكن`);
+    if (u.sttSeconds) parts.push(`${(u.sttSeconds / 60).toFixed(1)} د صوت`);
+    if (u.ttsChars) parts.push(`${Math.round(u.ttsChars / 100) / 10}K حرف نطق`);
+    list.append(el('div', { class: 'cost-row', onclick: () => showReport(x) }, [
+      el('div', { class: 'em', text: x.emoji }),
+      el('div', {}, [
+        el('div', { class: 't', text: x.title + (x.endedAt ? '' : ' · مفتوحة') }),
+        el('div', { class: 'd', text: new Date(at(x)).toLocaleString('ar-EG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' · ' + parts.join(' · ') }),
+      ]),
+      el('div', { class: 'c' }, [el('b', { text: fmtUSD(u.cost) }), el('small', { text: fmtLocal(u.cost, s) })]),
+    ]));
+  }
+}
+
 // ---------- settings ----------
 function renderSettings() {
   const s = store.settings;
@@ -618,6 +712,11 @@ function renderSettings() {
     ? 'المحرك السحابي شغال: التسجيل بيتبعت لـ OpenAI (تكلفة بسيطة لكل دقيقة).'
     : (IS_IOS ? '⚠️ على iPhone محرك المتصفح مش بيشتغل جوه التطبيق المثبّت. اختار "سحابي" وحط مفتاح OpenAI.' : 'محرك المتصفح شغال (مجاني).');
   $('#tts-test-result').textContent = '';
+  const pz = s.prices || {};
+  $('#s-p-in').value = pz.chatIn ?? ''; $('#s-p-out').value = pz.chatOut ?? ''; $('#s-p-stt').value = pz.sttMin ?? ''; $('#s-p-tts').value = pz.ttsK ?? '';
+  $('#s-fx').value = s.fxRate ?? ''; $('#s-fx-label').value = s.fxLabel ?? '';
+  const pr = currentPrices();
+  $('#s-prices-now').textContent = `دلوقتي: محادثة $${pr.chatIn}/$${pr.chatOut} لكل مليون توكن · كلام $${pr.sttMin}/دقيقة · نطق $${pr.ttsK}/1000 حرف`;
   const env = [];
   env.push(window.__coachSample ? 'بيشتغل داخل تطبيق Claude (Claude المدمج متاح).' : 'بيشتغل كتطبيق ويب مستقل (PWA).');
   env.push(speech.canListen() ? 'الميكروفون: مدعوم.' : 'الميكروفون: المتصفح ده مش بيدعم التعرف على الكلام (جرّب Chrome).');
@@ -640,6 +739,10 @@ function bindSettings() {
   $('#s-stt-model').oninput = (e) => { store.setSettings({ sttModel: e.target.value.trim() }); applyVoiceConfig(); };
   $('#s-tts-model').oninput = (e) => { store.setSettings({ ttsModel: e.target.value.trim() }); applyVoiceConfig(); };
   $('#s-tts-voice').onchange = (e) => { store.setSettings({ ttsVoice: e.target.value }); applyVoiceConfig(); };
+  const setPrice = (k) => (e) => { store.setSettings({ prices: { ...(store.settings.prices || {}), [k]: e.target.value.trim() } }); const pr = currentPrices(); $('#s-prices-now').textContent = `دلوقتي: محادثة $${pr.chatIn}/$${pr.chatOut} لكل مليون توكن · كلام $${pr.sttMin}/دقيقة · نطق $${pr.ttsK}/1000 حرف`; };
+  $('#s-p-in').oninput = setPrice('chatIn'); $('#s-p-out').oninput = setPrice('chatOut'); $('#s-p-stt').oninput = setPrice('sttMin'); $('#s-p-tts').oninput = setPrice('ttsK');
+  $('#s-fx').oninput = (e) => store.setSettings({ fxRate: e.target.value.trim() });
+  $('#s-fx-label').oninput = (e) => store.setSettings({ fxLabel: e.target.value.trim() });
   $('#btn-tts-test').onclick = async () => {
     speech.unlockAudio(); applyVoiceConfig();
     const r = $('#tts-test-result'); r.textContent = 'بيحمّل الصوت…';

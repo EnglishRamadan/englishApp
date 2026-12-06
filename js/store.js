@@ -18,12 +18,15 @@ const DEFAULTS = {
     sttModel: 'gpt-4o-mini-transcribe',
     ttsModel: 'gpt-4o-mini-tts',
     ttsVoice: 'alloy',
+    prices: { chatIn: '', chatOut: '', sttMin: '', ttsK: '' }, // per 1M tokens / per minute / per 1K chars; empty = auto by model
+    fxRate: '', fxLabel: 'ج.م',
     showArabic: true,
     onboarded: false,
   },
   sessions: [],   // {id, scenarioId, title, emoji, startedAt, endedAt, messages:[], report}
   vocab: [],      // {id, word, meaning, example, addedAt, due, interval, reps, ease, lapses}
   streak: { current: 0, best: 0, lastDay: null },
+  misc: { cost: 0, inputTokens: 0, outputTokens: 0, sttSeconds: 0, ttsChars: 0 }, // usage outside any session (tests, translations)
 };
 
 let state = load();
@@ -90,6 +93,7 @@ export const store = {
   deleteVocab(id) { state.vocab = state.vocab.filter(v => v.id !== id); save(); },
   knownWords() { return state.vocab.map(v => v.word); },
 
+  get misc() { return state.misc; },
   get streak() { return state.streak; },
   touchStreak() {
     const today = dayKey(new Date());

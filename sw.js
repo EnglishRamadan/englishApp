@@ -2,10 +2,10 @@
 // Strategy: network-first for the app's own files (so updates show up on the next load),
 // falling back to the cache when offline. API calls to other origins are never cached.
 // Bump VERSION on every release so old caches are dropped.
-const VERSION = 'coach-v1.2.0';
+const VERSION = 'coach-v1.3.0';
 const SHELL = [
   './', './index.html', './css/app.css', './manifest.webmanifest',
-  './js/app.js', './js/providers.js', './js/prompts.js', './js/store.js', './js/srs.js', './js/speech.js',
+  './js/app.js', './js/providers.js', './js/prompts.js', './js/store.js', './js/srs.js', './js/speech.js', './js/costs.js',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
 ];
 

@@ -165,6 +165,8 @@ if ('speechSynthesis' in window) {
 // ======================================================================
 
 let cloudCfg = null;          // { baseUrl, apiKey, sttModel, ttsModel, voice }
+let usageCb = null;           // ({type:'stt', seconds, model} | {type:'tts', chars, model}) => void
+export function onUsage(cb) { usageCb = cb; }
 let audioEl = null;
 let audioCtx = null;
 let micStream = null;
@@ -266,6 +268,7 @@ async function cloudStartListening({ onPartial, onFinal, onState, onError }) {
     onPartial?.('… بحوّل الكلام لنص');
     try {
       const text = await transcribe(blob, extFor(blob.type));
+      try { usageCb?.({ type: 'stt', seconds: dur / 1000, model: cloudCfg.sttModel || 'gpt-4o-mini-transcribe' }); } catch {}
       if (text) { onFinal?.(text); onState?.('idle', 'final'); }
       else onState?.('idle', 'no-speech');
     } catch (e) {
@@ -326,6 +329,7 @@ async function cloudSpeak(text, { rate = 1, onState } = {}) {
       body: JSON.stringify({ model: cloudCfg.ttsModel || 'gpt-4o-mini-tts', voice: cloudCfg.voice || 'alloy', input: text, response_format: 'mp3', speed: rate }),
     });
     if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
+    try { usageCb?.({ type: 'tts', chars: text.length, model: cloudCfg.ttsModel || 'gpt-4o-mini-tts' }); } catch {}
     const url = URL.createObjectURL(await res.blob());
     await new Promise((resolve) => {
       let done = false;

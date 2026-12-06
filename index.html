@@ -140,6 +140,26 @@
       <div id="vocab-list" class="list"></div>
     </section>
 
+    <!-- ========== COSTS ========== -->
+    <section id="view-costs" class="view" hidden>
+      <header class="topbar">
+        <h1>التكلفة</h1>
+        <span class="pill" id="cost-total-pill">$0.00</span>
+      </header>
+      <div class="stats">
+        <div class="stat"><b id="cost-today">$0</b><span>النهاردة</span></div>
+        <div class="stat"><b id="cost-week">$0</b><span>آخر 7 أيام</span></div>
+        <div class="stat"><b id="cost-month">$0</b><span>الشهر ده</span></div>
+      </div>
+      <div class="card" id="cost-breakdown"></div>
+      <div class="card">
+        <div class="eyebrow">الأسعار المستخدمة (قابلة للتعديل من الإعدادات)</div>
+        <div id="cost-prices" class="small"></div>
+      </div>
+      <h3 class="section-title">تكلفة كل مكالمة</h3>
+      <div id="cost-list" class="list"></div>
+    </section>
+
     <!-- ========== SETTINGS ========== -->
     <section id="view-settings" class="view" hidden>
       <header class="topbar">
@@ -240,6 +260,24 @@
       </div>
 
       <div class="card">
+        <div class="eyebrow">أسعار التكلفة (دولار)</div>
+        <p class="muted small">سيب الخانة فاضية عشان يتحدد تلقائياً حسب الموديل. التكلفة تقديرية بحسب الاستهلاك اللي بيرجع من الـ API.</p>
+        <div class="row gap">
+          <label class="field grow"><span>المحادثة: لكل مليون توكن إدخال</span><input id="s-p-in" class="input" dir="ltr" inputmode="decimal" placeholder="تلقائي"></label>
+          <label class="field grow"><span>لكل مليون توكن إخراج</span><input id="s-p-out" class="input" dir="ltr" inputmode="decimal" placeholder="تلقائي"></label>
+        </div>
+        <div class="row gap">
+          <label class="field grow"><span>تحويل الكلام: لكل دقيقة</span><input id="s-p-stt" class="input" dir="ltr" inputmode="decimal" placeholder="تلقائي"></label>
+          <label class="field grow"><span>النطق: لكل 1000 حرف</span><input id="s-p-tts" class="input" dir="ltr" inputmode="decimal" placeholder="تلقائي"></label>
+        </div>
+        <div class="row gap">
+          <label class="field grow"><span>سعر الدولار بعملتك (اختياري)</span><input id="s-fx" class="input" dir="ltr" inputmode="decimal" placeholder="مثلاً 50"></label>
+          <label class="field grow"><span>رمز العملة</span><input id="s-fx-label" class="input" placeholder="ج.م"></label>
+        </div>
+        <p class="muted small" id="s-prices-now"></p>
+      </div>
+
+      <div class="card">
         <div class="eyebrow">اختبار الميكروفون</div>
         <p class="muted small">لو المكالمة أو المايك مش بيستجيبوا، اضغط الزر واتكلم بالإنجليزي، وابعتلي اللي يظهر هنا.</p>
         <button class="btn" id="btn-mic-test">🎙️ اختبار الميكروفون</button>
@@ -268,6 +306,7 @@
       <button data-nav="home" class="active"><span>🏠</span>الرئيسية</button>
       <button data-nav="chat"><span>💬</span>المحادثة</button>
       <button data-nav="vocab"><span>🧠</span>الكلمات <i class="badge" id="nav-due" hidden></i></button>
+      <button data-nav="costs"><span>💰</span>التكلفة</button>
       <button data-nav="settings"><span>⚙️</span>الإعدادات</button>
     </nav>
 

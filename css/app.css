@@ -173,6 +173,17 @@ textarea.input { resize: none; max-height: 120px; }
 }
 .tabbar button { flex: 1; border: none; background: transparent; color: var(--muted); font: inherit; font-size: 12px; display: flex; flex-direction: column; align-items: center; gap: 2px; cursor: pointer; position: relative; }
 .tabbar button span { font-size: 20px; }
+.tabbar button { font-size: 11px; }
+.cost-row { background: var(--card); border-radius: 12px; box-shadow: var(--shadow); padding: 10px 12px; display: flex; gap: 10px; align-items: center; cursor: pointer; }
+.cost-row .t { font-weight: 700; }
+.cost-row .d { font-size: 12px; color: var(--muted); }
+.cost-row .c { margin-inline-start: auto; text-align: center; }
+.cost-row .c b { display: block; font-size: 16px; color: var(--primary); }
+.cost-row .c small { color: var(--muted); font-size: 11px; }
+.bar { height: 10px; border-radius: 999px; background: var(--line); overflow: hidden; display: flex; margin: 6px 0 10px; }
+.bar i { display: block; height: 100%; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-inline-end: 4px; vertical-align: middle; }
 .tabbar button.active { color: var(--primary); font-weight: 700; }
 .badge { position: absolute; top: 0; inset-inline-end: 22%; background: var(--danger); color: #fff; font-style: normal; font-size: 10px; border-radius: 999px; padding: 0 5px; min-width: 16px; }
 

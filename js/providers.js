@@ -9,6 +9,10 @@ export class ProviderError extends Error {
 
 const ANTHROPIC_VERSION = '2023-06-01';
 
+// Usage of the most recent chat call: { input, output } tokens (null when the provider reports none).
+export let lastUsage = null;
+function setUsage(input, output) { lastUsage = { input: Number(input) || 0, output: Number(output) || 0 }; }
+
 async function readError(res) {
   let text = '';
   try { text = await res.text(); } catch {}
@@ -55,6 +59,7 @@ export const PROVIDERS = {
       if (input[0]?.role !== 'user') input.unshift({ role: 'user', content: system });
       try {
         const out = await sample(input, { cache: false });
+        lastUsage = null; // the built-in Claude reports no token counts (and costs nothing extra)
         return out?.text ?? '';
       } catch (e) {
         const code = e?.code || '';
@@ -91,6 +96,7 @@ export const PROVIDERS = {
         method: 'POST', headers: this.headers(cfg), body: JSON.stringify(body),
       }, { provider: 'anthropic' });
       if (data.stop_reason === 'refusal') throw new ProviderError('الموديل رفض الرد على الطلب ده.');
+      setUsage((data.usage?.input_tokens || 0) + (data.usage?.cache_read_input_tokens || 0) + (data.usage?.cache_creation_input_tokens || 0), data.usage?.output_tokens);
       return (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
     },
     async listModels(cfg) {
@@ -128,6 +134,7 @@ export const PROVIDERS = {
       const data = await doFetch(`${base}/api/chat`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
       }, { provider: 'ollama' });
+      setUsage(data.prompt_eval_count, data.eval_count);
       return data.message?.content || '';
     },
     async listModels(cfg) {
@@ -167,6 +174,7 @@ async function openAICompatibleChat({ system, messages }, cfg, provider) {
   }, { provider });
   const msg = data.choices?.[0]?.message;
   if (!msg) throw new ProviderError('رد غير متوقع من الخادم.');
+  setUsage(data.usage?.prompt_tokens, data.usage?.completion_tokens);
   return typeof msg.content === 'string' ? msg.content : (msg.content || []).map(p => p.text || '').join('');
 }
 
