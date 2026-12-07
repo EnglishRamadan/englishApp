@@ -103,13 +103,6 @@
           <button class="chip" data-track="aipm">🤖 AI Product Management</button>
           <button class="chip" data-track="mix">🔀 بالتبادل</button>
         </div>
-        <div class="row between" style="margin-top:6px"><div class="eyebrow">🤲 أذكار قبل الدراسة</div><button class="btn small" id="btn-adhkar-only">شغّل الأذكار بس</button></div>
-        <div class="chips" id="drive-adhkar" style="margin:6px 0 0">
-          <button class="chip" data-adhkar="off">بدون</button>
-          <button class="chip active" data-adhkar="auto">تلقائي حسب الوقت</button>
-          <button class="chip" data-adhkar="m">الصباح</button>
-          <button class="chip" data-adhkar="e">المساء</button>
-        </div>
         <div class="chips" id="drive-minutes" style="margin:4px 0 6px">
           <button class="chip active" data-min="">بدون وقت</button>
           <button class="chip" data-min="10">10 د</button>
@@ -118,6 +111,15 @@
           <button class="chip" data-min="30">30 د</button>
         </div>
         <button class="btn primary block big" id="btn-drive">🚗 ابدأ السواقة</button>
+      </div>
+
+      <div class="card adhkar-card">
+        <div class="eyebrow">🤲 أذكار الصباح والمساء</div>
+        <div class="muted small" id="adhkar-card-note"></div>
+        <div class="row gap" style="margin-top:10px">
+          <button class="btn grow" id="btn-adhkar-m">☀️ أذكار الصباح</button>
+          <button class="btn grow" id="btn-adhkar-e">🌙 أذكار المساء</button>
+        </div>
       </div>
 
       <h3 class="section-title">تمارين صوتية</h3>

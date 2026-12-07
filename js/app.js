@@ -9,7 +9,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.4.0';
+const VERSION = '2.4.1';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -170,8 +170,12 @@ function renderHome() {
   $('#btn-start-today').textContent = store.practicedToday() ? 'محادثة كمان 💪' : 'ابدأ المحادثة';
   $$('#drive-minutes .chip').forEach(c => { c.classList.toggle('active', (c.dataset.min || '') === String(store.settings.defaultMinutes || '')); c.onclick = () => { store.setSettings({ defaultMinutes: c.dataset.min }); renderHome(); }; });
   $$('#drive-track .chip').forEach(c => { c.classList.toggle('active', c.dataset.track === (store.settings.driveTrack || 'english')); c.onclick = () => { store.setSettings({ driveTrack: c.dataset.track }); renderHome(); }; });
-  $$('#drive-adhkar .chip').forEach(c => { c.classList.toggle('active', c.dataset.adhkar === (store.settings.adhkarMode || 'auto')); c.onclick = () => { store.setSettings({ adhkarMode: c.dataset.adhkar }); renderHome(); }; });
-  $('#btn-adhkar-only').onclick = () => { const m = store.settings.adhkarMode; playAdhkar(m === 'm' || m === 'e' ? m : periodForNow()); };
+  // adhkar are separate from studying: two buttons, the one for the current time is highlighted
+  const nowP = periodForNow();
+  for (const p of ['m', 'e']) { const b = $(`#btn-adhkar-${p}`); b.classList.toggle('primary', p === nowP); b.onclick = () => playAdhkar(p); }
+  const au = store.settings.adhkarAudio || {};
+  const src = (p) => au[p]?.kind === 'file' ? 'ملف صوتي' : au[p]?.kind === 'sc' ? 'ساوند كلاود' : au[p]?.kind === 'url' ? 'رابط صوتي' : 'صوت آلي';
+  $('#adhkar-card-note').textContent = `منفصلة عن الدراسة، بتتحكم في سرعتها. الصباح: ${src('m')} · المساء: ${src('e')}`;
   $('#feed-card').onclick = () => showView('feed');
   $('#btn-drive').onclick = () => startDrive(Number(store.settings.defaultMinutes) || null);
   $('#btn-listen').onclick = () => startListening($('#free-topic').value.trim());
@@ -1003,11 +1007,6 @@ function driveScenario() {
 }
 async function startDrive(minutes) {
   speech.unlockAudio();
-  const mode = store.settings.adhkarMode || 'auto';
-  if (mode !== 'off') {
-    const ok = await playAdhkar(mode === 'auto' ? periodForNow() : mode, { beforeStudy: true });
-    if (!ok) return; // the user closed the overlay
-  }
   const sc = driveScenario();
   await startSession(sc, { drive: true, minutes, quiet: true });
 }
@@ -1026,11 +1025,11 @@ function adhkarChunks(item, full) {
   for (let left = n; left > 0; left -= 10) groups.push(Math.min(10, left));
   return { n, groups };
 }
-async function playAdhkar(period, { beforeStudy = false } = {}) {
+async function playAdhkar(period) {
   if (adhkar) return false;
   speech.unlockAudio();
   const au = (store.settings.adhkarAudio || {})[period];
-  if (au?.kind) return playAdhkarAudio(period, au, { beforeStudy });
+  if (au?.kind) return playAdhkarAudio(period, au);
   const items = adhkarList(period);
   adhkar = { paused: false, skip: false, stop: false, rate: Number(store.settings.adhkarRate) || 1 };
   showDrive(); setAdhkarUI(true); keepAwake(true);
@@ -1063,15 +1062,15 @@ async function playAdhkar(period, { beforeStudy = false } = {}) {
   } finally {
     adhkar = null;
     setAdhkarUI(false);
-    if (beforeStudy) { setDriveState(finished ? '✅ تمت الأذكار، نبدأ الدراسة' : '⏭ نبدأ الدراسة'); try { await speech.speak('Let us start your lesson.', { rate: store.settings.ttsRate }); } catch {} }
-    else { hideDrive(); keepAwake(false); }
+    hideDrive(); keepAwake(false);
+    if (finished) toast('✅ تمت الأذكار، تقبّل الله');
   }
   return true;
 }
 // ----- recorded adhkar: local file / direct URL (speed control) or SoundCloud embed -----
 let adhkarAudioEl = null;
 const fmtTime = (s) => { s = Math.max(0, Math.floor(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
-async function playAdhkarAudio(period, au, { beforeStudy = false } = {}) {
+async function playAdhkarAudio(period, au) {
   adhkar = { paused: false, skip: false, stop: false, rate: Number(store.settings.adhkarRate) || 1, audio: au.kind !== 'sc' };
   showDrive(); setAdhkarUI(true); keepAwake(true);
   $('#drive-title').textContent = `🤲 ${PERIOD_AR[period]} · ${au.name || (au.kind === 'sc' ? 'SoundCloud' : 'تسجيل')}`;
@@ -1092,8 +1091,8 @@ async function playAdhkarAudio(period, au, { beforeStudy = false } = {}) {
     adhkar = null; setAdhkarUI(false); $('#adhkar-embed').hidden = true; $('#adhkar-embed').innerHTML = '';
     $('#adhkar-back').hidden = true; $('#adhkar-next').textContent = '⏭ التالي'; $('#adhkar-slower').disabled = $('#adhkar-faster').disabled = false;
     $('#drive-coach').classList.remove('audio-time');
-    if (beforeStudy) { setDriveState(finished ? '✅ تمت الأذكار، نبدأ الدراسة' : '⏭ نبدأ الدراسة'); try { await speech.speak('Let us start your lesson.', { rate: store.settings.ttsRate }); } catch {} }
-    else { hideDrive(); keepAwake(false); }
+    hideDrive(); keepAwake(false);
+    if (finished) toast('✅ تمت الأذكار، تقبّل الله');
   }
   return true;
 }

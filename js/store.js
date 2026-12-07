@@ -28,7 +28,6 @@ const DEFAULTS = {
     ttsRate: 0.95,
     defaultMinutes: '',
     driveTrack: 'english',   // english | aipm | mix
-    adhkarMode: 'auto',      // off | auto | m | e
     adhkarRate: 1.0,
     adhkarFull: false,
     adhkarAudio: { m: null, e: null }, // per period: { kind: 'file'|'url'|'sc', url, name, size }
