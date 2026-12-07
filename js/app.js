@@ -1,13 +1,14 @@
-import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt } from './prompts.js';
+import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt, capsulesPrompt } from './prompts.js';
 import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
 import { AIPM, aiUnitById, nextAiUnit } from './aipm.js';
+import { adhkarList, periodForNow, PERIOD_AR } from './adhkar.js';
 import { PROVIDERS, getProvider, providerList, extractJSON, ProviderError, lastUsage } from './providers.js';
 import { resolvePrices, emptyUsage, addChatUsage, addSttUsage, addTtsUsage, fmtUSD, fmtLocal, fmtDuration } from './costs.js';
 import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.2.2';
+const VERSION = '2.3.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -61,6 +62,8 @@ function showView(name) {
   if (name === 'costs') renderCosts();
   if (name === 'mistakes') renderMistakes();
   if (name === 'path') renderPath();
+  if (name === 'feed') renderFeed();
+  if (currentView !== 'feed') stopFeed();
   if (name === 'unit') renderUnit(openUnitId);
   if (name === 'chat') openChat();
   if (name === 'scenarios') renderScenarios();
@@ -166,6 +169,9 @@ function renderHome() {
   $('#btn-start-today').textContent = store.practicedToday() ? 'محادثة كمان 💪' : 'ابدأ المحادثة';
   $$('#drive-minutes .chip').forEach(c => { c.classList.toggle('active', (c.dataset.min || '') === String(store.settings.defaultMinutes || '')); c.onclick = () => { store.setSettings({ defaultMinutes: c.dataset.min }); renderHome(); }; });
   $$('#drive-track .chip').forEach(c => { c.classList.toggle('active', c.dataset.track === (store.settings.driveTrack || 'english')); c.onclick = () => { store.setSettings({ driveTrack: c.dataset.track }); renderHome(); }; });
+  $$('#drive-adhkar .chip').forEach(c => { c.classList.toggle('active', c.dataset.adhkar === (store.settings.adhkarMode || 'auto')); c.onclick = () => { store.setSettings({ adhkarMode: c.dataset.adhkar }); renderHome(); }; });
+  $('#btn-adhkar-only').onclick = () => { const m = store.settings.adhkarMode; playAdhkar(m === 'm' || m === 'e' ? m : periodForNow()); };
+  $('#feed-card').onclick = () => showView('feed');
   $('#btn-drive').onclick = () => startDrive(Number(store.settings.defaultMinutes) || null);
   $('#btn-listen').onclick = () => startListening($('#free-topic').value.trim());
   $('#btn-shadow').onclick = startShadow;
@@ -823,6 +829,7 @@ async function endSession(sess = session, { silent = false } = {}) {
   const userTurns = sess.messages.filter(m => m.role === 'user' && !m.hidden);
   if (!userTurns.length) {
     store.deleteSession(sess.id);
+    hideDrive(); keepAwake(false);
     if (!silent) showView('home');
     session = null;
     return;
@@ -956,8 +963,77 @@ function driveScenario() {
   return todayScenario();
 }
 async function startDrive(minutes) {
+  speech.unlockAudio();
+  const mode = store.settings.adhkarMode || 'auto';
+  if (mode !== 'off') {
+    const ok = await playAdhkar(mode === 'auto' ? periodForNow() : mode, { beforeStudy: true });
+    if (!ok) return; // the user closed the overlay
+  }
   const sc = driveScenario();
   await startSession(sc, { drive: true, minutes, quiet: true });
+}
+
+// ---------- adhkar player (Arabic TTS in the driving overlay) ----------
+let adhkar = null; // { paused, skip, stop, rate }
+function setAdhkarUI(on) {
+  $('#adhkar-actions').hidden = !on; $('#drive-main-actions').hidden = on;
+  $('#drive-coach').classList.toggle('ar', on); $('#drive-you').classList.toggle('ar', on);
+  $('#drive-coach').dir = on ? 'rtl' : 'ltr'; $('#drive-you').dir = on ? 'rtl' : 'ltr';
+}
+function adhkarChunks(item, full) {
+  // repeated short dhikr are spoken in groups of up to 10 in one TTS request
+  const n = item.count > 10 && !full ? 10 : item.count;
+  const groups = [];
+  for (let left = n; left > 0; left -= 10) groups.push(Math.min(10, left));
+  return { n, groups };
+}
+async function playAdhkar(period, { beforeStudy = false } = {}) {
+  if (adhkar) return false;
+  speech.unlockAudio();
+  const items = adhkarList(period);
+  adhkar = { paused: false, skip: false, stop: false, rate: Number(store.settings.adhkarRate) || 1 };
+  showDrive(); setAdhkarUI(true); keepAwake(true);
+  $('#drive-title').textContent = `🤲 ${PERIOD_AR[period]}`;
+  $('#drive-timer').textContent = '';
+  const canAr = speech.canSpeakArabic();
+  if (!canAr) toast('الجهاز ده مفيش فيه صوت عربي: هتظهر الأذكار على الشاشة بس. فعّل المحرك السحابي من الإعدادات عشان تتقري بالصوت.', 6000);
+  let finished = false;
+  try {
+    for (let i = 0; i < items.length && !adhkar.stop; i++) {
+      const it = items[i];
+      const { n, groups } = adhkarChunks(it, store.settings.adhkarFull);
+      adhkar.skip = false;
+      let doneReps = 0;
+      $('#drive-coach').textContent = it.text;
+      for (const g of groups) {
+        if (adhkar.skip || adhkar.stop) break;
+        setDriveState(`${i + 1}/${items.length} · ${it.title}${n > 1 ? ` · ×${n}` : ''}`, 'speaking');
+        $('#drive-you').textContent = n > 1 ? `التكرار ${doneReps + 1}–${doneReps + g} من ${n}${it.count > n ? ` (أكمل إلى ${it.count})` : ''}` : (it.note || '');
+        while (adhkar.paused && !adhkar.stop && !adhkar.skip) await new Promise(r => setTimeout(r, 200));
+        if (adhkar.skip || adhkar.stop) break;
+        const text = Array(g).fill(it.text).join(' ');
+        if (canAr) { try { await speech.speak(text, { rate: adhkar.rate, lang: 'ar' }); } catch {} }
+        else await new Promise(r => setTimeout(r, Math.min(8000, 1500 + text.length * 40)));
+        if (!adhkar.paused) doneReps += g;
+      }
+      if (!adhkar.stop && !adhkar.skip && it.count > n) { $('#drive-you').textContent = `أكمل بنفسك إلى ${it.count} مرة`; }
+    }
+    finished = !adhkar.stop;
+  } finally {
+    adhkar = null;
+    setAdhkarUI(false);
+    if (beforeStudy) { setDriveState(finished ? '✅ تمت الأذكار، نبدأ الدراسة' : '⏭ نبدأ الدراسة'); try { await speech.speak('Let us start your lesson.', { rate: store.settings.ttsRate }); } catch {} }
+    else { hideDrive(); keepAwake(false); }
+  }
+  return true;
+}
+function bindAdhkar() {
+  const bump = (d) => { if (!adhkar) return; adhkar.rate = Math.max(0.7, Math.min(1.4, +(adhkar.rate + d).toFixed(2))); store.setSettings({ adhkarRate: adhkar.rate }); toast(`السرعة ×${adhkar.rate.toFixed(2)}`, 1200); speech.stopSpeaking(); };
+  $('#adhkar-slower').onclick = () => bump(-0.1);
+  $('#adhkar-faster').onclick = () => bump(0.1);
+  $('#adhkar-next').onclick = () => { if (!adhkar) return; adhkar.skip = true; adhkar.paused = false; speech.stopSpeaking(); };
+  $('#adhkar-pause').onclick = (e) => { if (!adhkar) return; adhkar.paused = !adhkar.paused; e.currentTarget.textContent = adhkar.paused ? '▶️ استمرار' : '⏸ إيقاف'; if (adhkar.paused) { speech.stopSpeaking(); setDriveState('⏸ متوقف'); } };
+  $('#adhkar-stop').onclick = () => { if (!adhkar) return; adhkar.stop = true; adhkar.paused = false; speech.stopSpeaking(); };
 }
 
 // A short spoken briefing before the first coach line (what to focus on today).
@@ -1603,6 +1679,10 @@ function renderSettings() {
   $('#s-silence').value = String(s.silenceMs || 1100);
   $('#s-rate').value = s.ttsRate || 0.95; $('#s-rate-val').textContent = `×${Number(s.ttsRate || 0.95).toFixed(2)}`;
   $('#s-briefing').checked = s.briefing !== false;
+  $('#s-adhkar-rate').value = s.adhkarRate || 1; $('#s-adhkar-rate-val').textContent = `×${Number(s.adhkarRate || 1).toFixed(2)}`;
+  $('#s-adhkar-full').checked = !!s.adhkarFull;
+  $('#s-adhkar-note').textContent = speech.canSpeakArabic() ? 'الصوت العربي متاح على الجهاز ده.' : '⚠️ مفيش صوت عربي في المتصفح ده. فعّل المحرك السحابي (OpenAI) من قسم الصوت عشان الأذكار تتقري.';
+  $('#s-yt-key').value = s.ytKey || ''; $('#s-yt-topics').value = s.ytTopics || '';
   $('#s-bargein').checked = !!s.bargeIn;
   $('#app-version').textContent = VERSION;
   $('#mic-log').textContent = '';
@@ -1644,6 +1724,10 @@ function bindSettings() {
   $('#s-silence').onchange = (e) => { store.setSettings({ silenceMs: Number(e.target.value) }); applyVoiceConfig(); };
   $('#s-rate').oninput = (e) => { store.setSettings({ ttsRate: Number(e.target.value) }); $('#s-rate-val').textContent = `×${Number(e.target.value).toFixed(2)}`; };
   $('#s-briefing').onchange = (e) => store.setSettings({ briefing: e.target.checked });
+  $('#s-adhkar-rate').oninput = (e) => { store.setSettings({ adhkarRate: Number(e.target.value) }); $('#s-adhkar-rate-val').textContent = `×${Number(e.target.value).toFixed(2)}`; };
+  $('#s-adhkar-full').onchange = (e) => store.setSettings({ adhkarFull: e.target.checked });
+  $('#s-yt-key').oninput = (e) => store.setSettings({ ytKey: e.target.value.trim() });
+  $('#s-yt-topics').oninput = (e) => store.setSettings({ ytTopics: e.target.value });
   $('#s-bargein').onchange = (e) => store.setSettings({ bargeIn: e.target.checked });
   $('#s-voice-engine').onchange = (e) => { store.setSettings({ voiceEngine: e.target.value }); renderSettings(); };
   $('#s-voice-key').oninput = (e) => { store.setSettings({ voiceKey: e.target.value.trim() }); applyVoiceConfig(); };
@@ -1733,9 +1817,122 @@ function showUpdateToast() {
   t.onclick = () => { t.onclick = null; location.reload(); };
 }
 
+// ---------- feed (vertical swipe: AI capsules + YouTube shorts) ----------
+let feedTab = 'capsules';
+let feedObserver = null;
+let feedSpeakToken = 0;
+function stopFeed() { feedSpeakToken++; speech.stopSpeaking(); $$('#feed iframe').forEach(f => f.remove()); }
+function renderFeed() {
+  $$('#feed-tabs .chip').forEach(c => { c.classList.toggle('active', c.dataset.feed === feedTab); c.onclick = () => { feedTab = c.dataset.feed; stopFeed(); renderFeed(); }; });
+  $('#feed-autoplay').classList.toggle('active', store.settings.feedAutoplay !== false);
+  $('#feed-autoplay').onclick = () => { store.setSettings({ feedAutoplay: store.settings.feedAutoplay === false }); $('#feed-autoplay').classList.toggle('active', store.settings.feedAutoplay !== false); if (store.settings.feedAutoplay === false) speech.stopSpeaking(); };
+  $('#feed-topics').hidden = feedTab !== 'shorts';
+  if (feedTab === 'capsules') renderCapsules(); else renderShorts();
+}
+function observeFeed(onVisible) {
+  feedObserver?.disconnect();
+  feedObserver = new IntersectionObserver((entries) => { for (const en of entries) if (en.isIntersecting && en.intersectionRatio > 0.6) onVisible(en.target); }, { root: $('#feed'), threshold: [0.6] });
+  $$('#feed .fcard').forEach(c => feedObserver.observe(c));
+}
+const KIND_AR = { idiom: 'تعبير', phrase: 'عبارة', mistake: 'خطأ شائع', word: 'كلمة', aipm: 'AI PM', challenge: 'تحدي' };
+function capsuleCard(c, i, total) {
+  const saved = c.save && store.knownWords().some(w => w.toLowerCase() === c.save.toLowerCase());
+  const card = el('div', { class: `fcard ${c.kind || 'phrase'}`, 'data-i': i }, [
+    el('div', { class: 'idx', text: `${i + 1}/${total}` }),
+    el('div', { class: 'kind', text: `${c.kind || ''} · ${KIND_AR[c.kind] || ''}` }),
+    el('div', { class: 'title', text: c.title || '' }),
+    el('div', { class: 'en', text: c.en || '' }),
+    c.example ? el('div', { class: 'ex', text: c.example }) : null,
+    el('div', { class: 'ar', text: c.ar || '' }),
+    el('div', { class: 'tools' }, [
+      el('button', { onclick: () => speakCapsule(c, true) }, '🔊'),
+      c.save ? el('button', { class: saved ? 'on' : '', onclick: (e) => { store.addVocab([{ word: c.save, meaning: c.ar, example: c.example || '' }]); e.currentTarget.classList.add('on'); toast('اتحفظت: ' + c.save); updateDueBadge(); } }, saved ? '✓ محفوظة' : '💾 احفظ') : null,
+      c.kind === 'challenge' ? el('button', { onclick: () => startSession(freeScenario(c.en)) }, '🎙️ جرّبها') : null,
+    ]),
+  ]);
+  return card;
+}
+async function speakCapsule(c, force = false) {
+  if (!force && store.settings.feedAutoplay === false) return;
+  const token = ++feedSpeakToken;
+  speech.stopSpeaking();
+  const text = [c.title, c.en, c.example].filter(Boolean).join('. ');
+  try { if (token === feedSpeakToken) await speech.speak(text, { rate: store.settings.ttsRate }); } catch {}
+}
+async function renderCapsules() {
+  const box = $('#feed'); box.innerHTML = '';
+  const cards = store.getExtra('feedCards') || [];
+  if (!cards.length) { box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: 'Capsules' }), el('p', { text: 'كروت قصيرة بتتولد ليك على مستواك وشغلك وأخطائك: تعبيرات، عبارات، أخطاء شائعة، كلمات، ومعلومة AI PM. اسحب لفوق للكارت الجاي، واللي يعجبك احفظه.' }), el('button', { class: 'btn primary', onclick: () => loadCapsules() }, '✨ ولّد 10 كروت')])); return; }
+  cards.forEach((c, i) => box.append(capsuleCard(c, i, cards.length)));
+  box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: 'More?' }), el('button', { class: 'btn primary', onclick: () => loadCapsules() }, '✨ 10 كروت جديدة')]));
+  observeFeed((cardEl) => { const i = Number(cardEl.dataset.i); if (!Number.isNaN(i) && cards[i]) speakCapsule(cards[i]); });
+}
+async function loadCapsules() {
+  if (!providerReady()) { modal({ title: 'محتاج مزوّد الذكاء الاصطناعي', body: 'اضبط المزوّد من الإعدادات الأول.', actions: [{ label: 'الإعدادات', primary: true, onClick: () => showView('settings') }] }); return; }
+  const box = $('#feed'); box.innerHTML = ''; box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: '…' }), el('p', { text: 'بيولّد الكروت…' })]));
+  try {
+    const seen = store.getExtra('feedSeen') || [];
+    const unit = currentUnit(); const ai = currentAiUnit();
+    const raw = await ask({ system: capsulesPrompt({ level: store.settings.level, job: learnerJob(), focus: weeklyFocus() ? FOCUS_EN[weeklyFocus()] : '', knownWords: store.knownWords(), unitTitle: unit?.title, aiTopic: ai?.title, seen }), messages: [{ role: 'user', content: 'Make the 10 cards now.' }] });
+    const data = extractJSON(raw);
+    const cards = (data?.cards || []).filter(c => c && c.en).slice(0, 10);
+    if (!cards.length) throw new Error('empty');
+    store.setExtra('feedCards', cards);
+    store.setExtra('feedSeen', [...seen, ...cards.map(c => c.title)].slice(-80));
+    renderCapsules();
+  } catch (e) { box.innerHTML = ''; box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: '⚠️' }), el('p', { text: errText(e) }), el('button', { class: 'btn', onclick: () => loadCapsules() }, 'حاول تاني')])); }
+}
+let shortsCache = { q: '', items: [] };
+function renderShorts() {
+  const box = $('#feed'); box.innerHTML = '';
+  const s = store.settings;
+  const topics = (s.ytTopics || '').split(',').map(t => t.trim()).filter(Boolean);
+  const q = $('#feed-query');
+  if (!q.value && topics.length) q.value = topics[Math.floor(Date.now() / 86400000) % topics.length];
+  $('#feed-search').onclick = () => loadShorts(q.value.trim());
+  q.onkeydown = (e) => { if (e.key === 'Enter') loadShorts(q.value.trim()); };
+  if (!s.ytKey) {
+    box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: 'YouTube Shorts' }),
+      el('p', { text: 'عشان الفيد يجيب فيديوهات قصيرة بالمواضيع اللي تختارها، محتاج مفتاح YouTube Data API (مجاني):' }),
+      el('ol', { style: 'padding-inline-start:18px;font-size:14px' }, ['افتح console.cloud.google.com وأنشئ مشروع.', 'من APIs & Services فعّل "YouTube Data API v3".', 'من Credentials اعمل API key وانسخه.', 'الصقه في الإعدادات → الفيد، واكتب مواضيعك.'].map(t => el('li', { text: t }))),
+      el('button', { class: 'btn primary', onclick: () => showView('settings') }, 'الإعدادات')]));
+    return;
+  }
+  if (shortsCache.items.length && shortsCache.q === q.value.trim()) return renderShortsList(shortsCache.items);
+  if (q.value.trim()) loadShorts(q.value.trim());
+  else box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: 'Shorts' }), el('p', { text: 'اكتب موضوع فوق واضغط بحث، أو حط مواضيعك الثابتة في الإعدادات.' })]));
+}
+async function loadShorts(query) {
+  const box = $('#feed'); box.innerHTML = '';
+  if (!query) return renderShorts();
+  box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: '…' }), el('p', { text: 'بيدوّر على فيديوهات قصيرة…' })]));
+  try {
+    const u = new URL('https://www.googleapis.com/youtube/v3/search');
+    Object.entries({ part: 'snippet', type: 'video', videoDuration: 'short', videoEmbeddable: 'true', maxResults: '25', q: query + ' #shorts', relevanceLanguage: 'en', safeSearch: 'strict', key: store.settings.ytKey }).forEach(([k, v]) => u.searchParams.set(k, v));
+    const res = await fetch(u);
+    if (!res.ok) throw new Error(`YouTube ${res.status}: ${(await res.text()).slice(0, 160)}`);
+    const data = await res.json();
+    const items = (data.items || []).filter(x => x.id?.videoId).map(x => ({ id: x.id.videoId, title: x.snippet?.title || '', channel: x.snippet?.channelTitle || '', thumb: x.snippet?.thumbnails?.high?.url || x.snippet?.thumbnails?.medium?.url || '' }));
+    shortsCache = { q: query, items };
+    renderShortsList(items);
+  } catch (e) { box.innerHTML = ''; box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: '⚠️' }), el('p', { text: errText(e) })])); }
+}
+function renderShortsList(items) {
+  const box = $('#feed'); box.innerHTML = '';
+  if (!items.length) { box.append(el('div', { class: 'fcard info' }, [el('p', { text: 'مفيش نتايج للموضوع ده.' })])); return; }
+  items.forEach((v, i) => {
+    const card = el('div', { class: 'fcard video', 'data-i': i });
+    const thumb = el('div', { class: 'thumb', style: v.thumb ? `background-image:url(${v.thumb})` : '' }, [el('div', { class: 'play', text: '▶' })]);
+    thumb.onclick = () => { $$('#feed iframe').forEach(f => f.replaceWith(f.__thumb)); const f = el('iframe', { src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&playsinline=1&rel=0&modestbranding=1`, allow: 'autoplay; encrypted-media; picture-in-picture', allowfullscreen: '' }); f.__thumb = thumb; thumb.replaceWith(f); };
+    card.append(thumb, el('div', { class: 'meta' }, [v.title, el('small', { text: v.channel })]));
+    box.append(card);
+  });
+  observeFeed((cardEl) => { $$('#feed .fcard.video').forEach(c => { if (c !== cardEl) { const f = c.querySelector('iframe'); if (f) f.replaceWith(f.__thumb); } }); });
+}
+
 // ---------- boot ----------
 async function boot() {
-  bindChat(); bindSettings();
+  bindChat(); bindSettings(); bindAdhkar();
   showView('home');
   // service worker (ignored inside sandboxed viewers)
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {

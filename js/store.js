@@ -28,6 +28,10 @@ const DEFAULTS = {
     ttsRate: 0.95,
     defaultMinutes: '',
     driveTrack: 'english',   // english | aipm | mix
+    adhkarMode: 'auto',      // off | auto | m | e
+    adhkarRate: 1.0,
+    adhkarFull: false,
+    ytKey: '', ytTopics: '', feedAutoplay: true,
     prices: { chatIn: '', chatOut: '', sttMin: '', ttsK: '' }, // per 1M tokens / per minute / per 1K chars; empty = auto by model
     fxRate: '', fxLabel: 'ج.م',
     showArabic: true,

@@ -103,6 +103,13 @@
           <button class="chip" data-track="aipm">🤖 AI Product Management</button>
           <button class="chip" data-track="mix">🔀 بالتبادل</button>
         </div>
+        <div class="row between" style="margin-top:6px"><div class="eyebrow">🤲 أذكار قبل الدراسة</div><button class="btn small" id="btn-adhkar-only">شغّل الأذكار بس</button></div>
+        <div class="chips" id="drive-adhkar" style="margin:6px 0 0">
+          <button class="chip" data-adhkar="off">بدون</button>
+          <button class="chip active" data-adhkar="auto">تلقائي حسب الوقت</button>
+          <button class="chip" data-adhkar="m">الصباح</button>
+          <button class="chip" data-adhkar="e">المساء</button>
+        </div>
         <div class="chips" id="drive-minutes" style="margin:4px 0 6px">
           <button class="chip active" data-min="">بدون وقت</button>
           <button class="chip" data-min="10">10 د</button>
@@ -125,6 +132,15 @@
         <div class="grow">
           <div class="t">أخطائي المتكررة</div>
           <div class="d" id="mistakes-card-sub">اعرف إيه اللي بيتكرر معاك وتمرّن عليه</div>
+        </div>
+        <div>←</div>
+      </div>
+
+      <div class="card item" id="feed-card" style="cursor:pointer">
+        <div class="em">📱</div>
+        <div class="grow">
+          <div class="t">فيد قصير</div>
+          <div class="d">كبسولات بالذكاء الاصطناعي + شورتس يوتيوب بالمواضيع اللي تختارها، بالسحب لفوق</div>
         </div>
         <div>←</div>
       </div>
@@ -224,6 +240,23 @@
       </header>
       <div class="progress" id="pl-progress"><i></i></div>
       <div id="pl-body"></div>
+    </section>
+
+    <!-- ========== FEED ========== -->
+    <section id="view-feed" class="view feed-view" hidden>
+      <header class="topbar compact">
+        <button class="btn icon" data-nav="home" aria-label="رجوع">→</button>
+        <div class="chips" id="feed-tabs" style="margin:0;padding:0">
+          <button class="chip active" data-feed="capsules">💊 كبسولات</button>
+          <button class="chip" data-feed="shorts">▶️ شورتس</button>
+        </div>
+        <button class="btn icon" id="feed-autoplay" title="قراءة تلقائية">🔊</button>
+      </header>
+      <div id="feed-topics" class="row gap" hidden>
+        <input id="feed-query" class="input grow" dir="ltr" placeholder="موضوع الشورتس، مثلاً: english idioms at work">
+        <button class="btn" id="feed-search">بحث</button>
+      </div>
+      <div id="feed" class="feed"></div>
     </section>
 
     <!-- ========== REPORT ========== -->
@@ -394,6 +427,30 @@
       </div>
 
       <div class="card">
+        <div class="eyebrow">الأذكار 🤲</div>
+        <label class="field">
+          <span>سرعة قراءة الأذكار</span>
+          <input id="s-adhkar-rate" class="input" type="range" min="0.7" max="1.4" step="0.05">
+          <small class="muted" id="s-adhkar-rate-val"></small>
+        </label>
+        <label class="toggle"><input type="checkbox" id="s-adhkar-full"><span>تكرار كامل للأذكار الطويلة (100 مرة). لو مقفول: يقرأها 10 مرات وتكمّل أنت</span></label>
+        <p class="muted small" id="s-adhkar-note"></p>
+      </div>
+
+      <div class="card">
+        <div class="eyebrow">الفيد (شورتس يوتيوب) 📱</div>
+        <label class="field">
+          <span>مفتاح YouTube Data API v3 (مجاني من Google Cloud Console)</span>
+          <input id="s-yt-key" class="input" type="password" dir="ltr" autocomplete="off" placeholder="AIza…">
+        </label>
+        <label class="field">
+          <span>مواضيع الشورتس (مفصولة بفاصلة)</span>
+          <input id="s-yt-topics" class="input" dir="ltr" placeholder="english idioms at work, business english, AI product management">
+        </label>
+        <p class="muted small">تيك توك مش بيسمح بفتحه جوه تطبيق تاني، فالفيد بيستخدم فيديوهات يوتيوب القصيرة حسب مواضيعك. المفتاح بيتخزن على جهازك بس.</p>
+      </div>
+
+      <div class="card">
         <div class="eyebrow">الصوت (الميكروفون والنطق)</div>
         <label class="field">
           <span>محرك الصوت</span>
@@ -488,7 +545,14 @@
       <div class="drive-state" id="drive-state" dir="auto">…</div>
       <div class="drive-coach" id="drive-coach" dir="ltr"></div>
       <div class="drive-you" id="drive-you" dir="ltr"></div>
-      <div class="drive-actions">
+      <div class="drive-actions" id="adhkar-actions" hidden>
+        <button class="btn drive-btn" id="adhkar-slower">🐢 أبطأ</button>
+        <button class="btn drive-btn" id="adhkar-faster">🐇 أسرع</button>
+        <button class="btn drive-btn" id="adhkar-pause">⏸ إيقاف</button>
+        <button class="btn drive-btn" id="adhkar-next">⏭ التالي</button>
+        <button class="btn drive-btn danger" id="adhkar-stop">⏹ إنهاء الأذكار</button>
+      </div>
+      <div class="drive-actions" id="drive-main-actions">
         <button class="btn drive-btn" id="drive-repeat">🔁 Repeat</button>
         <button class="btn drive-btn danger" id="drive-end">⏹ إنهاء</button>
       </div>

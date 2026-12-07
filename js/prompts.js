@@ -320,3 +320,13 @@ ${points}
 MISCONCEPTIONS: ${unit.misconceptions.join(' | ')}
 FLOW (about 8 learner turns, no teaching during the test, acknowledge briefly and move on): 1) On "[START]": explain there are two parts and ask them to explain the concept in their own words as if to a new colleague (turns 1-3: let them explain, then ask two probing questions on key points they skipped). 2) Turns 4-8: present a short realistic case from their job that needs this concept and push for a decision with reasons and trade-offs. 3) After turn 8: thank them, say the assessment is complete, and set "done": true.${common}`;
 }
+
+// Short "capsule" cards for the vertical feed: one LLM call, ten cards.
+export function capsulesPrompt({ level, job, focus, knownWords, unitTitle, aiTopic, seen }) {
+  const lv = LEVELS[level] || LEVELS.intermediate;
+  return `You write short, punchy learning cards for an Arabic-speaking English learner (level ${lv.en}) who works as a ${job || 'product manager'}. Each card is read in 10-20 seconds and spoken aloud, like a TikTok caption.
+Make 10 cards, mixing these kinds: "idiom" (a work idiom with meaning and a sentence), "phrase" (a useful professional phrase and when to use it), "mistake" (a typical Arabic-speaker mistake: wrong vs right, one-line why), "word" (a precise word with a collocation), "aipm" (one crisp AI product management insight${aiTopic ? ` related to: ${aiTopic}` : ''}), "challenge" (ask the learner to say something: one task sentence).
+${focus ? `At least two cards should target the learner's weak area: ${focus}.` : ''}${unitTitle ? ` Tie two cards to the current unit: ${unitTitle}.` : ''}
+Avoid these already-known words: ${knownWords && knownWords.length ? knownWords.slice(0, 60).join(', ') : '(none)'}. Avoid these already-shown titles: ${seen && seen.length ? seen.slice(-40).join(' | ') : '(none)'}.
+Reply ONLY with JSON: {"cards": [{"kind": "idiom|phrase|mistake|word|aipm|challenge", "title": "<2-5 word hook>", "en": "<the card body in English, 1-3 short sentences; for mistake kind write: ✗ wrong — ✓ right>", "ar": "<meaning or explanation in Arabic, one line>", "example": "<one natural example sentence, or empty>", "save": "<the single word or phrase worth saving to vocabulary, or empty>"}]}`;
+}

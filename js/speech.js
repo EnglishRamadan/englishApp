@@ -98,27 +98,33 @@ export function isListening() { return listening || cloudListening; }
 
 let currentUtterance = null;
 
-function pickVoice() {
+function pickVoice(lang = 'en') {
   const voices = speechSynthesis.getVoices() || [];
-  const en = voices.filter(v => /^en[-_]/i.test(v.lang));
-  const prefer = ['Google US English', 'Samantha', 'Daniel', 'Karen', 'Moira', 'Microsoft Aria', 'Microsoft Jenny'];
+  const en = voices.filter(v => new RegExp('^' + lang + '[-_]', 'i').test(v.lang));
+  const prefer = lang === 'ar' ? ['Maged', 'Majed', 'Google العربية', 'Microsoft Hamed', 'Microsoft Naayf', 'Laila', 'Tarik'] : ['Google US English', 'Samantha', 'Daniel', 'Karen', 'Moira', 'Microsoft Aria', 'Microsoft Jenny'];
   for (const p of prefer) { const v = en.find(x => x.name.includes(p)); if (v) return v; }
   return en.find(v => v.default) || en[0] || null;
 }
 
-export async function speak(text, { rate = 0.95, onState, bargeIn = false } = {}) {
+export async function speak(text, { rate = 0.95, onState, bargeIn = false, lang = 'en' } = {}) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 1900);
   if (!clean) return;
-  if (!artifactTTS && cloudCfg) return cloudSpeak(clean, { rate: Math.max(0.7, Math.min(1.5, rate + 0.05)), onState, bargeIn });
-  await browserSpeak(clean, { rate, onState });
+  if (!artifactTTS && cloudCfg) return cloudSpeak(clean, { rate: Math.max(0.7, Math.min(1.5, rate + 0.05)), onState, bargeIn, lang });
+  await browserSpeak(clean, { rate, onState, lang });
   return false;
 }
+// Can this device say Arabic with the browser engine? (cloud engine always can)
+export function canSpeakArabic() {
+  if (!artifactTTS && cloudCfg) return true;
+  if (artifactTTS) return true;
+  try { return !!pickVoice('ar'); } catch { return false; }
+}
 
-async function browserSpeak(clean, { rate = 0.95, onState } = {}) {
+async function browserSpeak(clean, { rate = 0.95, onState, lang = 'en' } = {}) {
   if (artifactTTS) {
     try {
       onState?.('speaking');
-      await artifactTTS.speak(clean, { language: 'en', rate });
+      await artifactTTS.speak(clean, { language: lang, rate });
     } catch (e) {
       // busy / viewer_stopped / not_granted: just fall through
     } finally { onState?.('idle'); }
@@ -128,9 +134,9 @@ async function browserSpeak(clean, { rate = 0.95, onState } = {}) {
   return new Promise((resolve) => {
     try { speechSynthesis.cancel(); } catch {}
     const u = new SpeechSynthesisUtterance(clean);
-    u.lang = 'en-US';
+    u.lang = lang === 'ar' ? 'ar-SA' : 'en-US';
     u.rate = rate;
-    const v = pickVoice();
+    const v = pickVoice(lang);
     if (v) u.voice = v;
     let done = false;
     const finish = () => { if (done) return; done = true; clearTimeout(guard); onState?.('idle'); resolve(); };
@@ -351,7 +357,7 @@ function watchForBargeIn(stop) {
   return () => { done = true; clearInterval(timer); try { src.disconnect(); } catch {} };
 }
 
-async function cloudSpeak(text, { rate = 1, onState, bargeIn = false } = {}) {
+async function cloudSpeak(text, { rate = 1, onState, bargeIn = false , lang = 'en'} = {}) {
   if (!audioEl) unlockAudio();
   onState?.('speaking');
   let interrupted = false;
@@ -359,7 +365,7 @@ async function cloudSpeak(text, { rate = 1, onState, bargeIn = false } = {}) {
     const res = await fetch(`${cloudCfg.baseUrl}/audio/speech`, {
       method: 'POST',
       headers: { authorization: `Bearer ${cloudCfg.apiKey}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ model: cloudCfg.ttsModel || 'gpt-4o-mini-tts', voice: cloudCfg.voice || 'alloy', input: text, response_format: 'mp3', speed: rate }),
+      body: JSON.stringify({ model: cloudCfg.ttsModel || 'gpt-4o-mini-tts', voice: cloudCfg.voice || 'alloy', input: text, response_format: 'mp3', speed: rate, ...(lang === 'ar' && /gpt-4o/.test(cloudCfg.ttsModel || 'gpt-4o-mini-tts') ? { instructions: 'Recite in clear, calm Modern Standard Arabic with correct pronunciation, in a reverent tone.' } : {}) }),
     });
     if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
     try { usageCb?.({ type: 'tts', chars: text.length, model: cloudCfg.ttsModel || 'gpt-4o-mini-tts' }); } catch {}
@@ -375,7 +381,7 @@ async function cloudSpeak(text, { rate = 1, onState, bargeIn = false } = {}) {
     });
   } catch (e) {
     console.warn('cloud tts failed, falling back to browser voice', e);
-    if ('speechSynthesis' in window) await browserSpeak(text, { rate, onState });
+    if ('speechSynthesis' in window) await browserSpeak(text, { rate, onState, lang });
   } finally { onState?.('idle'); }
   return interrupted;
 }
