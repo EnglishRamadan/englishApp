@@ -253,8 +253,9 @@
         <button class="btn icon" id="feed-autoplay" title="قراءة تلقائية">🔊</button>
       </header>
       <div id="feed-topics" class="row gap" hidden>
-        <input id="feed-query" class="input grow" dir="ltr" placeholder="موضوع الشورتس، مثلاً: english idioms at work">
-        <button class="btn" id="feed-search">بحث</button>
+        <button class="chip active" id="feed-recs">✨ ترشيحاتي</button>
+        <input id="feed-query" class="input grow" dir="ltr" placeholder="أو ابحث: idioms at work">
+        <button class="btn" id="feed-search">🔍</button>
       </div>
       <div id="feed" class="feed"></div>
     </section>
@@ -450,7 +451,8 @@
           <span>مواضيع الشورتس (مفصولة بفاصلة)</span>
           <input id="s-yt-topics" class="input" dir="ltr" placeholder="english idioms at work, business english, AI product management">
         </label>
-        <p class="muted small">تيك توك مش بيسمح بفتحه جوه تطبيق تاني، فالفيد بيستخدم فيديوهات يوتيوب القصيرة حسب مواضيعك. المفتاح بيتخزن على جهازك بس.</p>
+        <p class="muted small">تيك توك مش بيسمح بفتحه جوه تطبيق تاني، فالفيد بيستخدم فيديوهات يوتيوب القصيرة. الترشيحات بتتعلم على جهازك من مواضيعك + ❤️ + "مش مهتم" + مدة مشاهدتك. المفتاح بيتخزن على جهازك بس.</p>
+        <button class="btn" id="s-yt-reset">🧹 امسح تفضيلات الفيد</button>
       </div>
 
       <div class="card">

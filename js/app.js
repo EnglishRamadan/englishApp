@@ -9,7 +9,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.3.1';
+const VERSION = '2.3.2';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -1845,7 +1845,8 @@ function bindSettings() {
   $('#s-adhkar-rate').oninput = (e) => { store.setSettings({ adhkarRate: Number(e.target.value) }); $('#s-adhkar-rate-val').textContent = `×${Number(e.target.value).toFixed(2)}`; };
   $('#s-adhkar-full').onchange = (e) => store.setSettings({ adhkarFull: e.target.checked });
   $('#s-yt-key').oninput = (e) => store.setSettings({ ytKey: e.target.value.trim() });
-  $('#s-yt-topics').oninput = (e) => store.setSettings({ ytTopics: e.target.value });
+  $('#s-yt-reset').onclick = async () => { if (await confirmDialog('مسح تفضيلات الفيد', 'هيتمسح اللي الفيد اتعلمه من ❤️ و"مش مهتم" ومدة المشاهدة. المواضيع والمفتاح هيفضلوا.')) { store.setExtra('ytPrefs', null); store.setExtra('ytRecs', null); shorts.items = []; toast('اتمسحت التفضيلات'); } };
+  $('#s-yt-topics').oninput = (e) => { store.setSettings({ ytTopics: e.target.value }); shorts.items = []; };
   $('#s-bargein').onchange = (e) => store.setSettings({ bargeIn: e.target.checked });
   $('#s-voice-engine').onchange = (e) => { store.setSettings({ voiceEngine: e.target.value }); renderSettings(); };
   $('#s-voice-key').oninput = (e) => { store.setSettings({ voiceKey: e.target.value.trim() }); applyVoiceConfig(); };
@@ -1939,7 +1940,7 @@ function showUpdateToast() {
 let feedTab = 'capsules';
 let feedObserver = null;
 let feedSpeakToken = 0;
-function stopFeed() { feedSpeakToken++; speech.stopSpeaking(); $$('#feed iframe').forEach(f => f.remove()); }
+function stopFeed() { feedSpeakToken++; speech.stopSpeaking(); stopShorts(); }
 function renderFeed() {
   $$('#feed-tabs .chip').forEach(c => { c.classList.toggle('active', c.dataset.feed === feedTab); c.onclick = () => { feedTab = c.dataset.feed; stopFeed(); renderFeed(); }; });
   $('#feed-autoplay').classList.toggle('active', store.settings.feedAutoplay !== false);
@@ -1978,7 +1979,7 @@ async function speakCapsule(c, force = false) {
   try { if (token === feedSpeakToken) await speech.speak(text, { rate: store.settings.ttsRate }); } catch {}
 }
 async function renderCapsules() {
-  const box = $('#feed'); box.innerHTML = '';
+  const box = $('#feed'); box.innerHTML = ''; box.classList.remove('shorts-mode');
   const cards = store.getExtra('feedCards') || [];
   if (!cards.length) { box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: 'Capsules' }), el('p', { text: 'كروت قصيرة بتتولد ليك على مستواك وشغلك وأخطائك: تعبيرات، عبارات، أخطاء شائعة، كلمات، ومعلومة AI PM. اسحب لفوق للكارت الجاي، واللي يعجبك احفظه.' }), el('button', { class: 'btn primary', onclick: () => loadCapsules() }, '✨ ولّد 10 كروت')])); return; }
   cards.forEach((c, i) => box.append(capsuleCard(c, i, cards.length)));
@@ -2000,52 +2001,208 @@ async function loadCapsules() {
     renderCapsules();
   } catch (e) { box.innerHTML = ''; box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: '⚠️' }), el('p', { text: errText(e) }), el('button', { class: 'btn', onclick: () => loadCapsules() }, 'حاول تاني')])); }
 }
-let shortsCache = { q: '', items: [] };
+// ---------- shorts: one persistent YouTube player + swipe + local preference engine ----------
+// YouTube's API has no "recommended for me" endpoint, so preferences live on-device:
+// topics (settings) + ❤️ / 🚫 + watch time → channel & keyword scores → blended searches.
+const STOP_WORDS = new Set('the a an and or of to in on for with your you this that is are be how what why when from at by it its as can do we our not all more learn learning english video videos shorts short tips tip day one new best top vs about into these those will just have make like really every ever should could would than then there their them they which while most much many some such very only also part episode full know need want stop using used speak speaking lesson lessons'.split(' '));
+function titleWords(t) { return [...new Set(String(t).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(w => w.length >= 4 && !STOP_WORDS.has(w)))]; }
+function ytPrefs() { const p = store.getExtra('ytPrefs') || {}; return { channels: p.channels || {}, keywords: p.keywords || {}, liked: p.liked || [], blocked: p.blocked || [], watched: p.watched || {} }; }
+function savePrefs(p) {
+  // keep the store small: top 60 keywords, 60 channels, 300 watched
+  p.keywords = Object.fromEntries(Object.entries(p.keywords).sort((a, b) => b[1] - a[1]).slice(0, 60));
+  p.channels = Object.fromEntries(Object.entries(p.channels).sort((a, b) => Math.abs(b[1].score) - Math.abs(a[1].score)).slice(0, 60));
+  p.watched = Object.fromEntries(Object.entries(p.watched).sort((a, b) => b[1] - a[1]).slice(0, 300));
+  p.liked = p.liked.slice(-100);
+  store.setExtra('ytPrefs', p);
+}
+function bumpPrefs(v, chDelta, kwDelta) {
+  const p = ytPrefs();
+  if (v.channelId) { const c = p.channels[v.channelId] || { title: v.channel, score: 0 }; c.title = v.channel || c.title; c.score = Math.round((c.score + chDelta) * 10) / 10; p.channels[v.channelId] = c; }
+  if (kwDelta) titleWords(v.title).forEach(w => { p.keywords[w] = Math.round(((p.keywords[w] || 0) + kwDelta) * 10) / 10; });
+  savePrefs(p);
+}
+function scoreVideo(v, p) {
+  let s = (p.channels[v.channelId]?.score || 0) + titleWords(v.title).reduce((a, w) => a + (p.keywords[w] || 0), 0) * 0.5;
+  if (v.src === 'channel') s += 1; // comes from a channel you liked
+  return s + Math.random() * 1.5; // a little variety every time
+}
+async function ytSearch(params, token) {
+  const u = new URL('https://www.googleapis.com/youtube/v3/search');
+  Object.entries({ part: 'snippet', type: 'video', videoDuration: 'short', videoEmbeddable: 'true', maxResults: '15', relevanceLanguage: 'en', safeSearch: 'strict', key: store.settings.ytKey, ...params }).forEach(([k, v]) => { if (v) u.searchParams.set(k, v); });
+  if (token) u.searchParams.set('pageToken', token);
+  const res = await fetch(u);
+  if (!res.ok) throw new Error(`YouTube ${res.status}: ${(await res.text()).slice(0, 160)}`);
+  const data = await res.json();
+  return { next: data.nextPageToken || '', items: (data.items || []).filter(x => x.id?.videoId).map(x => ({ id: x.id.videoId, title: (x.snippet?.title || '').replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"'), channel: x.snippet?.channelTitle || '', channelId: x.snippet?.channelId || '', thumb: x.snippet?.thumbnails?.high?.url || x.snippet?.thumbnails?.medium?.url || '' })) };
+}
+// Which searches make up "my recommendations" today
+function recQueries() {
+  const p = ytPrefs();
+  const topics = (store.settings.ytTopics || '').split(',').map(t => t.trim()).filter(Boolean);
+  const day = Math.floor(Date.now() / 86400000);
+  const qs = [];
+  if (topics.length) { qs.push({ q: topics[day % topics.length] + ' #shorts', src: 'topic' }); if (topics.length > 1) qs.push({ q: topics[(day + 1) % topics.length] + ' #shorts', src: 'topic' }); }
+  else qs.push({ q: 'learn english #shorts', src: 'topic' }, { q: 'business english phrases #shorts', src: 'topic' });
+  const kws = Object.entries(p.keywords).filter(([, s]) => s >= 2).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([w]) => w);
+  if (kws.length) qs.push({ q: kws.slice(0, 2).join(' ') + ' english #shorts', src: 'keyword' });
+  const chans = Object.entries(p.channels).filter(([id, c]) => c.score >= 3 && !p.blocked.includes(id)).sort((a, b) => b[1].score - a[1].score).slice(0, 2);
+  chans.forEach(([id]) => qs.push({ channelId: id, q: '#shorts', src: 'channel', order: 'date' }));
+  return qs.slice(0, 5);
+}
+let shorts = { mode: 'recs', q: '', items: [], i: -1, player: null, ready: false, started: false, loadingMore: false, queries: [], tokens: {}, token: 0, tick: null, maxSeen: 0 };
 function renderShorts() {
-  const box = $('#feed'); box.innerHTML = '';
+  const box = $('#feed'); box.innerHTML = ''; box.classList.add('shorts-mode');
   const s = store.settings;
-  const topics = (s.ytTopics || '').split(',').map(t => t.trim()).filter(Boolean);
   const q = $('#feed-query');
-  if (!q.value && topics.length) q.value = topics[Math.floor(Date.now() / 86400000) % topics.length];
-  $('#feed-search').onclick = () => loadShorts(q.value.trim());
-  q.onkeydown = (e) => { if (e.key === 'Enter') loadShorts(q.value.trim()); };
+  $('#feed-recs').classList.toggle('active', shorts.mode === 'recs');
+  $('#feed-recs').onclick = () => { shorts.mode = 'recs'; q.value = ''; shorts.items = []; renderShorts(); };
+  $('#feed-search').onclick = () => { if (q.value.trim()) { shorts.mode = 'search'; shorts.items = []; renderShorts(); } };
+  q.onkeydown = (e) => { if (e.key === 'Enter') $('#feed-search').onclick(); };
   if (!s.ytKey) {
     box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: 'YouTube Shorts' }),
-      el('p', { text: 'عشان الفيد يجيب فيديوهات قصيرة بالمواضيع اللي تختارها، محتاج مفتاح YouTube Data API (مجاني):' }),
+      el('p', { text: 'عشان الفيد يجيب فيديوهات قصيرة على ذوقك، محتاج مفتاح YouTube Data API (مجاني):' }),
       el('ol', { style: 'padding-inline-start:18px;font-size:14px' }, ['افتح console.cloud.google.com وأنشئ مشروع.', 'من APIs & Services فعّل "YouTube Data API v3".', 'من Credentials اعمل API key وانسخه.', 'الصقه في الإعدادات → الفيد، واكتب مواضيعك.'].map(t => el('li', { text: t }))),
       el('button', { class: 'btn primary', onclick: () => showView('settings') }, 'الإعدادات')]));
     return;
   }
-  if (shortsCache.items.length && shortsCache.q === q.value.trim()) return renderShortsList(shortsCache.items);
-  if (q.value.trim()) loadShorts(q.value.trim());
-  else box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: 'Shorts' }), el('p', { text: 'اكتب موضوع فوق واضغط بحث، أو حط مواضيعك الثابتة في الإعدادات.' })]));
+  if (shorts.items.length) return mountShorts();
+  loadShortsQueue();
 }
-async function loadShorts(query) {
+async function loadShortsQueue() {
   const box = $('#feed'); box.innerHTML = '';
-  if (!query) return renderShorts();
-  box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: '…' }), el('p', { text: 'بيدوّر على فيديوهات قصيرة…' })]));
+  box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: '…' }), el('p', { text: shorts.mode === 'recs' ? 'بيجهّز ترشيحاتك…' : 'بيدوّر…' })]));
+  const token = ++shorts.token;
   try {
-    const u = new URL('https://www.googleapis.com/youtube/v3/search');
-    Object.entries({ part: 'snippet', type: 'video', videoDuration: 'short', videoEmbeddable: 'true', maxResults: '25', q: query + ' #shorts', relevanceLanguage: 'en', safeSearch: 'strict', key: store.settings.ytKey }).forEach(([k, v]) => u.searchParams.set(k, v));
-    const res = await fetch(u);
-    if (!res.ok) throw new Error(`YouTube ${res.status}: ${(await res.text()).slice(0, 160)}`);
-    const data = await res.json();
-    const items = (data.items || []).filter(x => x.id?.videoId).map(x => ({ id: x.id.videoId, title: x.snippet?.title || '', channel: x.snippet?.channelTitle || '', thumb: x.snippet?.thumbnails?.high?.url || x.snippet?.thumbnails?.medium?.url || '' }));
-    shortsCache = { q: query, items };
-    renderShortsList(items);
-  } catch (e) { box.innerHTML = ''; box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: '⚠️' }), el('p', { text: errText(e) })])); }
+    const p = ytPrefs();
+    shorts.queries = shorts.mode === 'search' ? [{ q: $('#feed-query').value.trim() + ' #shorts', src: 'search' }] : recQueries();
+    shorts.tokens = {};
+    const cacheKey = JSON.stringify([store.settings.ytTopics || '', Math.floor(Date.now() / 86400000)]);
+    const cache = store.getExtra('ytRecs');
+    let items;
+    if (shorts.mode === 'recs' && cache && cache.key === cacheKey && Date.now() - cache.at < 3 * 3600e3 && cache.items?.length) { items = cache.items; shorts.tokens = cache.tokens || {}; }
+    else {
+      const results = await Promise.allSettled(shorts.queries.map(x => ytSearch({ q: x.q, channelId: x.channelId, order: x.order }).then(r => ({ ...r, src: x.src, q: x.q }))));
+      if (token !== shorts.token) return;
+      const ok = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+      if (!ok.length) throw results[0].reason || new Error('empty');
+      items = []; ok.forEach(r => { shorts.tokens[r.q + (r.src || '')] = r.next; r.items.forEach(v => items.push({ ...v, src: r.src })); });
+      if (shorts.mode === 'recs') store.setExtra('ytRecs', { key: cacheKey, at: Date.now(), items, tokens: shorts.tokens });
+    }
+    shorts.items = rankShorts(items, p);
+    shorts.i = -1; shorts.maxSeen = 0; shorts.extraTried = false;
+    if (!shorts.items.length) { box.innerHTML = ''; box.append(el('div', { class: 'fcard info' }, [el('p', { text: 'مفيش فيديوهات جديدة دلوقتي. غيّر المواضيع من الإعدادات أو ابحث عن حاجة.' })])); return; }
+    mountShorts();
+  } catch (e) { if (token !== shorts.token) return; box.innerHTML = ''; box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: '⚠️' }), el('p', { text: errText(e) }), el('button', { class: 'btn', onclick: () => loadShortsQueue() }, 'حاول تاني')])); }
 }
-function renderShortsList(items) {
+function rankShorts(items, p) {
+  const seen = new Set(); const out = [];
+  const recent = Date.now() - 14 * 86400e3;
+  for (const v of items) { if (seen.has(v.id) || p.blocked.includes(v.channelId) || (p.watched[v.id] || 0) > recent) continue; seen.add(v.id); out.push({ ...v, score: scoreVideo(v, p) }); }
+  out.sort((a, b) => b.score - a.score);
+  // don't let one channel take over: at most 2 in a row
+  const spread = []; let run = 0;
+  while (out.length) { let k = 0; if (spread.length && run >= 2) { const j = out.findIndex(v => v.channelId !== spread[spread.length - 1].channelId); if (j > 0) k = j; } const v = out.splice(k, 1)[0]; run = spread.length && spread[spread.length - 1].channelId === v.channelId ? run + 1 : 1; spread.push(v); }
+  return spread;
+}
+async function loadMoreShorts() {
+  if (shorts.loadingMore) return; shorts.loadingMore = true;
+  try {
+    const p = ytPrefs(); const fresh = [];
+    for (const x of shorts.queries) { const key = x.q + (x.src || ''); const t = shorts.tokens[key]; if (!t) continue; try { const r = await ytSearch({ q: x.q, channelId: x.channelId, order: x.order }, t); shorts.tokens[key] = r.next; r.items.forEach(v => fresh.push({ ...v, src: x.src })); } catch {} }
+    if (!fresh.length && !shorts.extraTried) {
+      shorts.extraTried = true;
+      const topics = (store.settings.ytTopics || '').split(',').map(t => t.trim()).filter(Boolean).map(t => t + ' #shorts').filter(q => !shorts.queries.some(x => x.q === q));
+      const kws = Object.entries(p.keywords).filter(([, sc]) => sc >= 2).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([w]) => w + ' english #shorts');
+      const extra = [...topics, ...kws].slice(0, 4).map(q => ({ q, src: 'topic' }));
+      for (const x of extra) { try { const r = await ytSearch({ q: x.q }); shorts.queries.push(x); shorts.tokens[x.q + x.src] = r.next; r.items.forEach(v => fresh.push({ ...v, src: x.src })); } catch {} }
+    }
+    const have = new Set(shorts.items.map(v => v.id));
+    const more = rankShorts(fresh.filter(v => !have.has(v.id)), p);
+    if (more.length) { shorts.items.push(...more); updateShortsInfo(); }
+    if (shorts.mode === 'recs') { const c = store.getExtra('ytRecs'); if (c) store.setExtra('ytRecs', { ...c, items: shorts.items.map(({ score, ...v }) => v), tokens: shorts.tokens }); }
+  } finally { shorts.loadingMore = false; }
+}
+let ytApiPromise = null;
+function loadYtApi() {
+  if (window.YT?.Player) return Promise.resolve();
+  if (!ytApiPromise) ytApiPromise = new Promise((res, rej) => { window.onYouTubeIframeAPIReady = () => res(); loadScript('https://www.youtube.com/iframe_api').catch(() => rej(new Error('تعذر تحميل مشغّل يوتيوب'))); setTimeout(() => rej(new Error('مشغّل يوتيوب بطيء في التحميل')), 15000); });
+  return ytApiPromise;
+}
+function mountShorts() {
   const box = $('#feed'); box.innerHTML = '';
-  if (!items.length) { box.append(el('div', { class: 'fcard info' }, [el('p', { text: 'مفيش نتايج للموضوع ده.' })])); return; }
-  items.forEach((v, i) => {
-    const card = el('div', { class: 'fcard video', 'data-i': i });
-    const thumb = el('div', { class: 'thumb', style: v.thumb ? `background-image:url(${v.thumb})` : '' }, [el('div', { class: 'play', text: '▶' })]);
-    thumb.onclick = () => { $$('#feed iframe').forEach(f => f.replaceWith(f.__thumb)); const f = el('iframe', { src: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&playsinline=1&rel=0&modestbranding=1`, allow: 'autoplay; encrypted-media; picture-in-picture', allowfullscreen: '' }); f.__thumb = thumb; thumb.replaceWith(f); };
-    card.append(thumb, el('div', { class: 'meta' }, [v.title, el('small', { text: v.channel })]));
-    box.append(card);
-  });
-  observeFeed((cardEl) => { $$('#feed .fcard.video').forEach(c => { if (c !== cardEl) { const f = c.querySelector('iframe'); if (f) f.replaceWith(f.__thumb); } }); });
+  const wrap = el('div', { class: 'shorts' }, [
+    el('div', { class: 'yt-host' }, [el('div', { id: 'yt-player' })]),
+    el('div', { class: 'shorts-progress' }, [el('i')]),
+    el('div', { class: 'shorts-gest', id: 'shorts-gest' }),
+    el('div', { class: 'shorts-info', id: 'shorts-info' }),
+    el('div', { class: 'shorts-side' }, [
+      el('button', { id: 'shorts-like', title: 'عجبني' }, '🤍'),
+      el('button', { id: 'shorts-block', title: 'مش مهتم' }, '🚫'),
+      el('button', { id: 'shorts-next', title: 'الجاي' }, '⏭'),
+    ]),
+    el('div', { class: 'shorts-start', id: 'shorts-start' }, [el('button', { class: 'btn primary big' }, '▶ ابدأ'), el('small', { text: 'ضغطة واحدة بس، وبعدين الفيديوهات بتشتغل لوحدها. اسحب لفوق للجاي، ولتحت للسابق.' })]),
+    el('div', { class: 'shorts-paused', id: 'shorts-paused', hidden: true, text: '⏸' }),
+  ]);
+  box.append(wrap);
+  const like = $('#shorts-like'), block = $('#shorts-block');
+  like.onclick = (e) => { e.stopPropagation(); const v = shorts.items[shorts.i]; if (!v) return; const p = ytPrefs(); if (p.liked.includes(v.id)) { p.liked = p.liked.filter(x => x !== v.id); savePrefs(p); bumpPrefs(v, -3, -2); like.textContent = '🤍'; } else { p.liked.push(v.id); savePrefs(p); bumpPrefs(v, 3, 2); like.textContent = '❤️'; toast('هيجيلك أكتر من ' + (v.channel || 'ده')); } };
+  block.onclick = (e) => { e.stopPropagation(); const v = shorts.items[shorts.i]; if (!v) return; const p = ytPrefs(); if (v.channelId && !p.blocked.includes(v.channelId)) p.blocked.push(v.channelId); savePrefs(p); shorts.items = shorts.items.filter((x, k) => k <= shorts.i || x.channelId !== v.channelId); toast('مش هتشوف ' + (v.channel || 'القناة دي') + ' تاني'); shortsGo(shorts.i + 1, true); };
+  $('#shorts-next').onclick = (e) => { e.stopPropagation(); shortsGo(shorts.i + 1, true); };
+  $('#shorts-start').onclick = () => { shorts.started = true; $('#shorts-start').hidden = true; if (shorts.ready) shorts.player.playVideo(); };
+  // gestures: swipe up/down, tap = play/pause, wheel + arrows on desktop
+  const g = $('#shorts-gest'); let t0 = null;
+  g.addEventListener('touchstart', (e) => { const t = e.touches[0]; t0 = { x: t.clientX, y: t.clientY, at: Date.now() }; }, { passive: true });
+  g.addEventListener('touchend', (e) => { if (!t0) return; const t = e.changedTouches[0]; const dx = t.clientX - t0.x, dy = t.clientY - t0.y; t0 = null; if (Math.abs(dy) > 50 && Math.abs(dy) > Math.abs(dx)) shortsGo(shorts.i + (dy < 0 ? 1 : -1), true); else if (Math.abs(dx) < 10 && Math.abs(dy) < 10) shortsToggle(); });
+  let wheelAt = 0; g.addEventListener('wheel', (e) => { e.preventDefault(); if (Math.abs(e.deltaY) < 20 || Date.now() - wheelAt < 500) return; wheelAt = Date.now(); shortsGo(shorts.i + (e.deltaY > 0 ? 1 : -1), true); }, { passive: false });
+  g.addEventListener('click', () => { if (!('ontouchstart' in window)) shortsToggle(); });
+  g.addEventListener('dblclick', () => like.onclick(new Event('click')));
+  shorts.ready = false; shorts.started = false;
+  loadYtApi().then(() => {
+    if (!document.getElementById('yt-player')) return;
+    const first = shorts.items[Math.max(0, shorts.i)] || shorts.items[0];
+    shorts.i = Math.max(0, shorts.i); shorts.startedAt = Date.now(); updateShortsInfo();
+    shorts.player = new window.YT.Player('yt-player', {
+      host: 'https://www.youtube-nocookie.com', videoId: first.id, width: '100%', height: '100%',
+      playerVars: { autoplay: 1, playsinline: 1, controls: 0, rel: 0, modestbranding: 1, fs: 0, iv_load_policy: 3, disablekb: 1, loop: 0, origin: location.origin },
+      events: {
+        onReady: () => { shorts.ready = true; if (shorts.started) shorts.player.playVideo(); },
+        onStateChange: (ev) => { const S = window.YT.PlayerState; if (ev.data === S.ENDED) shortsGo(shorts.i + 1, false); else if (ev.data === S.PLAYING) { shorts.started = true; $('#shorts-start').hidden = true; $('#shorts-paused').hidden = true; } else if (ev.data === S.PAUSED && shorts.started) $('#shorts-paused').hidden = false; },
+        onError: () => shortsGo(shorts.i + 1, false),
+      },
+    });
+  }).catch(e => { box.innerHTML = ''; box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: '⚠️' }), el('p', { text: errText(e) })])); });
+  clearInterval(shorts.tick);
+  shorts.tick = setInterval(() => { const pl = shorts.player; if (!pl?.getDuration || !document.querySelector('.shorts-progress i')) return; const d = pl.getDuration() || 0; const c = pl.getCurrentTime?.() || 0; $('.shorts-progress i').style.width = d ? Math.min(100, c / d * 100) + '%' : '0%'; }, 500);
+}
+function shortsToggle() { const pl = shorts.player; if (!pl?.getPlayerState) return; if (!shorts.started) { $('#shorts-start').onclick(); return; } const S = window.YT.PlayerState; if (pl.getPlayerState() === S.PLAYING) pl.pauseVideo(); else pl.playVideo(); }
+function recordWatch() {
+  const v = shorts.items[shorts.i]; const pl = shorts.player; if (!v || !pl?.getCurrentTime) return;
+  const d = pl.getDuration?.() || 0, c = pl.getCurrentTime() || 0;
+  const p = ytPrefs(); p.watched[v.id] = Date.now(); savePrefs(p);
+  if (!shorts.started) return;
+  if (d && c / d >= 0.6) bumpPrefs(v, 1, 0.5); else if (c < 4 && d && c / d < 0.15 && (Date.now() - shorts.startedAt) > 1500) bumpPrefs(v, -0.5, 0);
+}
+function shortsGo(i, byUser) {
+  if (!shorts.items.length) return;
+  if (i < 0) return;
+  if (i >= shorts.items.length) { loadMoreShorts().then(() => { if (shorts.i + 1 < shorts.items.length) shortsGo(shorts.i + 1, byUser); else toast('خلصت الفيديوهات الجديدة النهارده. جرّب بحث أو زوّد مواضيع من الإعدادات.'); }); return; }
+  recordWatch();
+  shorts.i = i; shorts.startedAt = Date.now();
+  shorts.maxSeen = Math.max(shorts.maxSeen, i);
+  updateShortsInfo();
+  if (shorts.player?.loadVideoById) shorts.player.loadVideoById(shorts.items[i].id);
+  if (i >= shorts.items.length - 4) loadMoreShorts();
+}
+function updateShortsInfo() {
+  const v = shorts.items[shorts.i]; const info = $('#shorts-info'); if (!info || !v) return;
+  const p = ytPrefs();
+  info.innerHTML = ''; info.append(el('div', { class: 'idx', text: `${shorts.i + 1}/${shorts.items.length}` + (shorts.mode === 'recs' ? ' · ✨ ترشيحاتك' : ' · 🔍 بحث') }), el('div', { class: 't', text: v.title }), el('small', { text: (v.channel || '') + (v.src === 'channel' ? ' · قناة بتحبها' : v.src === 'keyword' ? ' · على ذوقك' : '') }));
+  const like = $('#shorts-like'); if (like) like.textContent = p.liked.includes(v.id) ? '❤️' : '🤍';
+}
+function stopShorts() {
+  if (shorts.player) { try { recordWatch(); shorts.player.destroy(); } catch {} }
+  shorts.player = null; shorts.ready = false; shorts.started = false; clearInterval(shorts.tick);
+  $('#feed').classList.remove('shorts-mode');
 }
 
 // ---------- boot ----------
