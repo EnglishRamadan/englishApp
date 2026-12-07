@@ -9,7 +9,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.3.3';
+const VERSION = '2.4.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -931,8 +931,46 @@ function setCallState(text, listening = false) {
 // ---------- driving overlay ----------
 let driveMode = false;
 let driveTimer = null;
+// ---- karaoke: bigger text + the spoken word highlighted in the drive overlay ----
+const normSpace = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+function karaokeBuild(box, text) {
+  const D = normSpace(text);
+  const wrap = el('span', { class: 'kara' }); const words = []; let pos = 0;
+  D.split(' ').forEach((w, k) => { if (!w) return; if (k) wrap.append(' '); const s = el('span', { class: 'w', text: w }); s.__start = pos; words.push(s); wrap.append(s); pos += w.length + 1; });
+  box.textContent = ''; box.append(wrap); box.scrollTop = 0;
+  return (box.__k = { wrap, D, words, cur: -1 });
+}
+// map a character index in the spoken text to one in the text on screen
+function karaokeMap(S, D, i) {
+  if (S === D) return i;
+  if (D && S.length > D.length && S.startsWith(D)) { const p = D.length + 1; const n = Math.round((S.length + 1) / p); if (n > 1 && S === Array(n).fill(D).join(' ')) return i % p; } // repeated dhikr
+  if (S.endsWith(D)) { const off = S.length - D.length; return i >= off ? i - off : -1; } // "Number 3. <sentence>"
+  let off = S.indexOf(D); if (off >= 0) return i >= off && i < off + D.length ? i - off : -1;
+  off = D.indexOf(S); if (off >= 0) return off + i;
+  return -2;
+}
+function karaokeWord(spoken, index) {
+  const box = $('#drive-coach');
+  if (!box || $('#drive').hidden || box.classList.contains('audio-time')) return;
+  let k = box.__k && box.contains(box.__k.wrap) ? box.__k : null;
+  if (spoken === null) { if (k) { k.wrap.classList.remove('live'); k.words.forEach(w => w.classList.remove('on', 'said')); k.cur = -1; } return; }
+  if (!k) { const shown = normSpace(box.textContent); if (!shown && !spoken) return; k = karaokeBuild(box, shown || spoken); }
+  let j = karaokeMap(spoken, k.D, index);
+  if (j === -2) { if (adhkar) return; k = karaokeBuild(box, spoken); j = index; } // a line that wasn't on screen yet: show it
+  k.wrap.classList.add('live');
+  if (j < 0) return;
+  let cur = 0; for (let n = 0; n < k.words.length; n++) { if (k.words[n].__start <= j) cur = n; else break; }
+  if (cur === k.cur) return;
+  k.cur = cur;
+  k.words.forEach((w, n) => { w.classList.toggle('said', n < cur); w.classList.toggle('on', n === cur); });
+  const w = k.words[cur];
+  if (w && (w.offsetTop + w.offsetHeight > box.scrollTop + box.clientHeight - 8 || w.offsetTop < box.scrollTop)) box.scrollTo({ top: Math.max(0, w.offsetTop - box.clientHeight / 3), behavior: 'smooth' });
+}
+function applyDriveFont() { $('#drive').style.setProperty('--drive-font', (store.settings.driveFont || 32) + 'px'); }
+
 function showDrive() {
   driveMode = true;
+  applyDriveFont();
   $('#drive').hidden = false;
   $('#drive-title').textContent = session ? `${session.emoji} ${session.title}` : '';
   $('#drive-coach').textContent = ''; $('#drive-you').textContent = '';
@@ -2212,6 +2250,10 @@ function stopShorts() {
 // ---------- boot ----------
 async function boot() {
   bindChat(); bindSettings(); bindAdhkar();
+  speech.onWord(karaokeWord);
+  const bumpFont = (d) => { const v = Math.max(22, Math.min(52, (store.settings.driveFont || 32) + d)); store.setSettings({ driveFont: v }); applyDriveFont(); };
+  $('#drive-font-down').onclick = () => bumpFont(-4);
+  $('#drive-font-up').onclick = () => bumpFont(4);
   showView('home');
   // service worker (ignored inside sandboxed viewers)
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {

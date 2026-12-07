@@ -15,6 +15,34 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
 export function canListen() { return !!artifactDictation || !!cloudCfg || !!SR; }
 export function canSpeak() { return !!artifactTTS || !!cloudCfg || ('speechSynthesis' in window); }
 
+// ---- word tracking (for highlighting the word being spoken) ----
+// onWord(cb): cb(text, charIndex) while speaking, cb(null) when speech ends.
+// Browser voices give real word boundaries; the cloud voice follows the audio clock;
+// otherwise the position is estimated from the speaking rate.
+let wordCb = null;
+export function onWord(cb) { wordCb = cb; }
+function emitWord(text, index) { try { wordCb?.(text, index); } catch {} }
+function weightMap(text) {
+  // pauses after punctuation take longer than a letter
+  const w = new Float64Array(text.length + 1); let acc = 0;
+  for (let i = 0; i < text.length; i++) { w[i] = acc; const c = text[i]; acc += /[.!?؟]/.test(c) ? 7 : /[,;:،؛]/.test(c) ? 3 : 1; }
+  w[text.length] = acc; return w;
+}
+function indexAtWeight(map, target) { let lo = 0, hi = map.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (map[mid] <= target) lo = mid; else hi = mid - 1; } return lo; }
+// follow a progress source (0..1 fraction, or null when unknown → clock estimate)
+function trackWords(text, rate, fraction, t0 = performance.now()) {
+  const map = weightMap(text); const total = map[map.length - 1] || 1;
+  const perSec = 15 * (rate || 1); let last = -1;
+  const timer = setInterval(() => {
+    const f = fraction?.();
+    const w = f != null && isFinite(f) ? f * total : (performance.now() - t0) / 1000 * perSec;
+    if (w >= total) return;
+    const i = indexAtWeight(map, w);
+    if (i !== last) { last = i; emitWord(text, i); }
+  }, 70);
+  return () => clearInterval(timer);
+}
+
 let rec = null;
 let listening = false;
 export let lastRecError = null;
@@ -124,10 +152,12 @@ async function browserSpeak(clean, { rate = 0.95, onState, lang = 'en' } = {}) {
   if (artifactTTS) {
     try {
       onState?.('speaking');
-      await artifactTTS.speak(clean, { language: lang, rate });
+      emitWord(clean, 0);
+      const stop = trackWords(clean, rate);
+      try { await artifactTTS.speak(clean, { language: lang, rate }); } finally { stop(); }
     } catch (e) {
       // busy / viewer_stopped / not_granted: just fall through
-    } finally { onState?.('idle'); }
+    } finally { emitWord(null); onState?.('idle'); }
     return;
   }
   if (!('speechSynthesis' in window)) return;
@@ -138,9 +168,15 @@ async function browserSpeak(clean, { rate = 0.95, onState, lang = 'en' } = {}) {
     u.rate = rate;
     const v = pickVoice(lang);
     if (v) u.voice = v;
-    let done = false;
-    const finish = () => { if (done) return; done = true; clearTimeout(guard); onState?.('idle'); resolve(); };
-    u.onstart = () => onState?.('speaking');
+    let done = false, gotBoundary = false, stopClock = null;
+    const finish = () => { if (done) return; done = true; clearTimeout(guard); stopClock?.(); emitWord(null); onState?.('idle'); resolve(); };
+    u.onstart = () => {
+      onState?.('speaking'); emitWord(clean, 0);
+      const t0 = performance.now();
+      // voices without boundary events: estimate from the rate
+      setTimeout(() => { if (!gotBoundary && !done) stopClock = trackWords(clean, rate, null, t0); }, 600);
+    };
+    u.onboundary = (e) => { if (e.name && e.name !== 'word') return; gotBoundary = true; if (stopClock) { stopClock(); stopClock = null; } emitWord(clean, e.charIndex || 0); };
     u.onend = finish;
     u.onerror = finish;
     // some Android builds never fire onend: give up after a generous estimate
@@ -153,6 +189,7 @@ async function browserSpeak(clean, { rate = 0.95, onState, lang = 'en' } = {}) {
 }
 
 export function stopSpeaking() {
+  emitWord(null);
   if (artifactTTS) { try { artifactTTS.stop(); } catch {} return; }
   if (cloudCfg) cloudStopSpeaking();
   try { speechSynthesis.cancel(); } catch {}
@@ -371,8 +408,10 @@ async function cloudSpeak(text, { rate = 1, onState, bargeIn = false , lang = 'e
     try { usageCb?.({ type: 'tts', chars: text.length, model: cloudCfg.ttsModel || 'gpt-4o-mini-tts' }); } catch {}
     const url = URL.createObjectURL(await res.blob());
     await new Promise((resolve) => {
-      let done = false, stopWatch = null;
-      const end = () => { if (done) return; done = true; clearTimeout(guard); stopWatch?.(); URL.revokeObjectURL(url); resolve(); };
+      let done = false, stopWatch = null, stopTrack = null;
+      const end = () => { if (done) return; done = true; clearTimeout(guard); stopWatch?.(); stopTrack?.(); emitWord(null); URL.revokeObjectURL(url); resolve(); };
+      emitWord(text, 0);
+      stopTrack = trackWords(text, rate, () => (audioEl.duration > 0 && isFinite(audioEl.duration) ? audioEl.currentTime / audioEl.duration : null));
       audioEl.onended = end; audioEl.onerror = end; audioEl.onpause = () => { if (audioEl.ended || audioEl.currentTime === 0) end(); };
       audioEl.src = url;
       audioEl.play().catch(end);

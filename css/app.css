@@ -231,12 +231,20 @@ textarea.input { resize: none; max-height: 120px; }
 .btn-stat b { font-size: 26px; }
 .drive { position: fixed; inset: 0; background: #000; color: #fff; z-index: 100; display: flex; flex-direction: column; padding: calc(16px + var(--sat)) 20px calc(20px + var(--sab)); gap: 14px; }
 .drive[hidden] { display: none; }
-.drive-top { display: flex; justify-content: space-between; color: #9ca3af; font-size: 14px; }
-.drive-state { font-size: 30px; font-weight: 800; text-align: center; margin-top: 8vh; min-height: 44px; }
+.drive-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: #9ca3af; font-size: 14px; }
+.drive-top #drive-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drive-font { display: flex; gap: 6px; direction: ltr; }
+.drive-font .btn { min-width: 44px; height: 36px; padding: 0 8px; background: #1f2937; color: #e5e7eb; border-color: #374151; font-weight: 800; }
+.drive-state { font-size: 24px; font-weight: 800; text-align: center; margin-top: 2vh; min-height: 34px; }
 .drive-state.listening { color: #34d399; }
 .drive-state.speaking { color: #60a5fa; }
-.drive-coach { font-size: 22px; line-height: 1.5; text-align: left; color: #e5e7eb; flex: 1; overflow: hidden; }
-.drive-you { font-size: 16px; color: #9ca3af; text-align: left; min-height: 24px; }
+.drive-coach { font-size: var(--drive-font, 32px); font-weight: 600; line-height: 1.45; text-align: left; color: #f9fafb; flex: 1; min-height: 0; overflow-y: auto; position: relative; scrollbar-width: none; overscroll-behavior: contain; }
+.drive-coach::-webkit-scrollbar { display: none; }
+.drive-you { font-size: calc(var(--drive-font, 32px) * .6); color: #9ca3af; text-align: left; min-height: 24px; max-height: 25vh; overflow-y: auto; }
+.kara .w { border-radius: 8px; transition: color .1s, background-color .1s, box-shadow .1s; }
+.kara.live .w { color: #6b7280; }
+.kara.live .w.said { color: #f9fafb; }
+.kara.live .w.on { color: #111827; background: #facc15; box-shadow: 0 0 0 4px #facc15; }
 .drive-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .drive-btn { padding: 22px 10px; font-size: 20px; border-radius: 18px; background: #1f2937; color: #fff; border-color: #374151; }
 .drive-btn.danger { background: #991b1b; border-color: transparent; }
@@ -304,7 +312,7 @@ textarea.input { resize: none; max-height: 120px; }
 .understand .col b { display: block; margin-bottom: 4px; }
 
 /* adhkar in the driving overlay */
-.drive-coach.ar { direction: rtl; text-align: center; font-size: 24px; line-height: 1.7; }
+.drive .drive-coach.ar { direction: rtl; text-align: center; font-size: calc(var(--drive-font, 32px) * 1.05); line-height: 1.8; }
 .drive-you.ar { direction: rtl; text-align: center; }
 #adhkar-actions { flex-wrap: wrap; }
 #adhkar-actions .drive-btn { flex: 1 1 45%; }
