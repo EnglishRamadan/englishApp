@@ -9,7 +9,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.3.2';
+const VERSION = '2.3.3';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -1121,10 +1121,13 @@ function renderAdhkarAudioFields() {
   for (const p of ['m', 'e']) {
     const cur = cfg[p];
     const status = el('span', { class: 'st', text: cur ? (cur.kind === 'file' ? `📁 ${cur.name || 'ملف'}${cur.size ? ` (${(cur.size / 1048576).toFixed(1)} MB)` : ''}` : cur.kind === 'sc' ? `☁️ ساوند كلاود: ${cur.url}` : `🔗 ${cur.url}`) : 'مفيش تسجيل: هتتقري بالصوت الآلي' });
-    const fileInput = el('input', { type: 'file', accept: 'audio/*', hidden: true });
+    // iOS: a display:none input inside a <label> and a bare accept="audio/*" both make Files grey out mp3s, so use a real button + explicit extensions
+    const fileInput = el('input', { type: 'file', accept: 'audio/*,.mp3,.m4a,.aac,.wav,.ogg,.opus', class: 'vhidden', 'aria-label': 'ملف الأذكار' });
     fileInput.onchange = async (e) => {
       const f = e.target.files[0]; if (!f) return;
-      try { await blobStore.put(`adhkar-${p}`, f); store.setSettings({ adhkarAudio: { ...cfg, [p]: { kind: 'file', name: f.name, size: f.size } } }); toast('اتخزن على جهازك ✅'); }
+      const ext = (f.name.split('.').pop() || '').toLowerCase();
+      const mime = f.type || ({ mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', opus: 'audio/ogg' }[ext] || 'audio/mpeg');
+      try { await blobStore.put(`adhkar-${p}`, f.type ? f : new Blob([f], { type: mime })); store.setSettings({ adhkarAudio: { ...cfg, [p]: { kind: 'file', name: f.name, size: f.size } } }); toast('اتخزن على جهازك ✅'); }
       catch (err) { toast('مقدرتش أخزن الملف: ' + (err?.message || err), 4000); }
       renderAdhkarAudioFields();
     };
@@ -1139,8 +1142,9 @@ function renderAdhkarAudioFields() {
     } }, '🔗 رابط');
     const clearBtn = cur ? el('button', { class: 'btn small danger-ghost', onclick: async () => { if (cur.kind === 'file') { try { await blobStore.del(`adhkar-${p}`); } catch {} } store.setSettings({ adhkarAudio: { ...store.settings.adhkarAudio, [p]: null } }); renderAdhkarAudioFields(); } }, 'حذف') : null;
     box.append(el('div', { class: 'audio-row' }, [el('b', { text: PERIOD_AR[p], style: 'min-width:90px' }), status]),
-      el('div', { class: 'audio-row' }, [el('label', { class: 'btn small' }, ['📁 اختار ملف', fileInput]), linkBtn, clearBtn]));
+      el('div', { class: 'audio-row' }, [el('button', { class: 'btn small', onclick: () => fileInput.click() }, '📁 اختار ملف'), fileInput, linkBtn, clearBtn]));
   }
+  box.append(el('p', { class: 'muted small', text: 'لو الملف جايلك على تيليجرام أو واتساب: افتحه هناك → مشاركة → «حفظ في الملفات» (Save to Files)، وبعدين من هنا اضغط «اختار ملف» → «تصفّح» (Browse) واختاره. أي صيغة صوت بتنفع (mp3, m4a…).' }));
 }
 
 function bindAdhkar() {

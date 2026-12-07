@@ -352,5 +352,6 @@ textarea.input { resize: none; max-height: 120px; }
 .adhkar-embed { width: 100%; margin: 8px 0; border-radius: 12px; overflow: hidden; background: #111; }
 .adhkar-embed iframe { width: 100%; height: 166px; border: 0; }
 .audio-time { font-size: 44px; font-weight: 800; direction: ltr; text-align: center; font-variant-numeric: tabular-nums; }
+.vhidden { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
 .audio-row { display: flex; gap: 8px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
 .audio-row .st { flex: 1; min-width: 140px; font-size: 13px; color: var(--muted); }
