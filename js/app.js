@@ -7,7 +7,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.2.0';
+const VERSION = '2.2.1';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -165,6 +165,7 @@ function renderHome() {
   $('#btn-free').onclick = () => startSession(freeScenario($('#free-topic').value.trim()));
   $('#btn-start-today').textContent = store.practicedToday() ? 'محادثة كمان 💪' : 'ابدأ المحادثة';
   $$('#drive-minutes .chip').forEach(c => { c.classList.toggle('active', (c.dataset.min || '') === String(store.settings.defaultMinutes || '')); c.onclick = () => { store.setSettings({ defaultMinutes: c.dataset.min }); renderHome(); }; });
+  $$('#drive-track .chip').forEach(c => { c.classList.toggle('active', c.dataset.track === (store.settings.driveTrack || 'english')); c.onclick = () => { store.setSettings({ driveTrack: c.dataset.track }); renderHome(); }; });
   $('#btn-drive').onclick = () => startDrive(Number(store.settings.defaultMinutes) || null);
   $('#btn-listen').onclick = () => startListening($('#free-topic').value.trim());
   $('#btn-shadow').onclick = startShadow;
@@ -946,8 +947,16 @@ function setDriveState(text, cls = '') {
   const d = $('#drive-state'); if (!d) return;
   d.textContent = text; d.className = 'drive-state ' + cls;
 }
+// Next session of the AI PM track (starts the track if needed).
+function nextAiSession() { const u = currentAiUnit() || startAiTrack(); return nextScenarioInUnit(u) || u.sessions[0]; }
+function driveScenario() {
+  const tr = store.settings.driveTrack || 'english';
+  if (tr === 'aipm') return nextAiSession();
+  if (tr === 'mix') { const last = store.sessions.filter(x => x.endedAt).slice(-1)[0]; return last?.track === 'aipm' ? todayScenario() : nextAiSession(); }
+  return todayScenario();
+}
 async function startDrive(minutes) {
-  const sc = todayScenario();
+  const sc = driveScenario();
   await startSession(sc, { drive: true, minutes, quiet: true });
 }
 
@@ -961,7 +970,7 @@ async function speakBriefing() {
   if (session?.focus) parts.push(`Today we focus on ${FOCUS_EN[session.focus] || session.focus}.`);
   const due = dueCards(store.vocab).length;
   if (due) parts.push(`You have ${due} words to review. Say "review words" any time.`);
-  parts.push(`Today's scenario: ${session.scenario.title}. Let's go.`);
+  parts.push(session?.track === 'aipm' ? `Today's AI product session: ${session.scenario.title}. Let's go.` : `Today's scenario: ${session.scenario.title}. Let's go.`);
   setDriveState('🔊 إحاطة اليوم', 'speaking');
   try { await speech.speak(parts.join(' '), { rate: store.settings.ttsRate }); } catch {}
 }
@@ -999,7 +1008,7 @@ async function handleVoiceCommand(raw) {
   if (/^(slower|slow down|speak slower|too fast)$/.test(t)) { store.setSettings({ ttsRate: Math.max(0.7, +(store.settings.ttsRate - 0.1).toFixed(2)) }); await say('Okay, slower.'); resume(); return true; }
   if (/^(faster|speed up|speak faster|too slow)$/.test(t)) { store.setSettings({ ttsRate: Math.min(1.3, +(store.settings.ttsRate + 0.1).toFixed(2)) }); await say('Okay, faster.'); resume(); return true; }
   if (/^(pause|wait|hold on|one moment|give me a minute)$/.test(t)) { callPaused = true; await say('Paused. Say "continue" when you are ready.'); resume(); return true; }
-  if (/^(help|what can i say|commands)$/.test(t)) { await say('You can say: repeat, slower, faster, translate, what does a word mean, new topic, review words, tell me a story, repeat after me, pause, a number of minutes, or end call.'); resume(); return true; }
+  if (/^(help|what can i say|commands)$/.test(t)) { await say('You can say: repeat, slower, faster, translate, what does a word mean, new topic, AI lesson, English practice, review words, tell me a story, repeat after me, pause, a number of minutes, or end call.'); resume(); return true; }
   if ((m = t.match(/^(?:what does|what's|what is) (.+?) (?:mean|means)$/)) || (m = t.match(/^(?:meaning of|define|explain) (.+)$/))) {
     const word = m[1].replace(/^(the word |the phrase )/, '').trim();
     setCallState('💭 بشرح…');
@@ -1027,6 +1036,12 @@ async function handleVoiceCommand(raw) {
   }
   if (/^(new topic|change topic|change the topic|next topic|another topic|something else|new scenario)$/.test(t)) {
     await say('Okay, new topic.'); await switchSession(randomScenario()); return true;
+  }
+  if (/^(ai lesson|ai session|next ai session|ai product management|product management|ai track|next lesson|continue the ai track)$/.test(t)) {
+    const sc = nextAiSession(); await say(`Okay. ${sc.title}.`); await switchSession(sc); return true;
+  }
+  if (/^(english practice|english lesson|english track|back to english|english scenario)$/.test(t)) {
+    const sc = todayScenario(); await say(`Okay. ${sc.title}.`); await switchSession(sc); return true;
   }
   if (/^(review words|review my words|vocabulary review|review vocabulary|let's review words|lets review words)$/.test(t)) {
     const due = dueCards(store.vocab).slice(0, 10);

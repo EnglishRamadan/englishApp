@@ -98,7 +98,12 @@
             <div class="muted small">بدون لمس: مكالمة مستمرة، تصحيح بالصوت، وإنهاء تلقائي</div>
           </div>
         </div>
-        <div class="chips" id="drive-minutes" style="margin:10px 0 6px">
+        <div class="chips" id="drive-track" style="margin:10px 0 0">
+          <button class="chip active" data-track="english">🇬🇧 الإنجليزي</button>
+          <button class="chip" data-track="aipm">🤖 AI Product Management</button>
+          <button class="chip" data-track="mix">🔀 بالتبادل</button>
+        </div>
+        <div class="chips" id="drive-minutes" style="margin:4px 0 6px">
           <button class="chip active" data-min="">بدون وقت</button>
           <button class="chip" data-min="10">10 د</button>
           <button class="chip" data-min="15">15 د</button>
@@ -385,7 +390,7 @@
         </label>
         <label class="toggle"><input type="checkbox" id="s-briefing"><span>إحاطة صوتية في بداية السواقة (أخطاء امبارح وتركيز النهاردة)</span></label>
         <label class="toggle"><input type="checkbox" id="s-bargein"><span>المقاطعة بالصوت: لو اتكلمت والمدرّب بيتكلم يسكت ويسمعك (تجريبي، للمحرك السحابي)</span></label>
-        <p class="muted small">أوامر صوتية أثناء المكالمة: <span dir="ltr">repeat · slower · faster · what does … mean · translate · new topic · pause / continue · 15 minutes · review words · tell me a story · end call · help</span></p>
+        <p class="muted small">أوامر صوتية أثناء المكالمة: <span dir="ltr">repeat · slower · faster · what does … mean · translate · new topic · AI lesson / next AI session · English practice · pause / continue · 15 minutes · review words · tell me a story · end call · help</span></p>
       </div>
 
       <div class="card">
@@ -487,7 +492,7 @@
         <button class="btn drive-btn" id="drive-repeat">🔁 Repeat</button>
         <button class="btn drive-btn danger" id="drive-end">⏹ إنهاء</button>
       </div>
-      <div class="drive-hint" dir="ltr">say: repeat · slower · what does … mean · new topic · end call</div>
+      <div class="drive-hint" dir="ltr">say: repeat · slower · what does … mean · new topic · AI lesson · end call</div>
     </div>
 
     <!-- modal -->
