@@ -7,7 +7,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.2.1';
+const VERSION = '2.2.2';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -1726,13 +1726,29 @@ function bindSettings() {
   };
 }
 
+function showUpdateToast() {
+  const t = $('#toast');
+  t.innerHTML = ''; t.append('🆕 في نسخة جديدة من التطبيق. ', el('b', { text: 'اضغط هنا للتحديث', style: 'text-decoration:underline;cursor:pointer' }));
+  t.hidden = false; clearTimeout(toastTimer);
+  t.onclick = () => { t.onclick = null; location.reload(); };
+}
+
 // ---------- boot ----------
 async function boot() {
   bindChat(); bindSettings();
   showView('home');
   // service worker (ignored inside sandboxed viewers)
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    try { await navigator.serviceWorker.register('./sw.js'); } catch (e) { console.info('SW not registered:', e?.message); }
+    try {
+      const reg = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
+      // tell the user when a newer version has been installed behind the current page
+      reg.addEventListener('updatefound', () => {
+        const w = reg.installing; if (!w) return;
+        w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) showUpdateToast(); });
+      });
+      reg.update().catch(() => {});
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    } catch (e) { console.info('SW not registered:', e?.message); }
   }
   // Claude artifact capabilities (resolve later, or null)
   if (window.claude?.use) {

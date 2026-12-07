@@ -2,7 +2,7 @@
 // Strategy: network-first for the app's own files (so updates show up on the next load),
 // falling back to the cache when offline. API calls to other origins are never cached.
 // Bump VERSION on every release so old caches are dropped.
-const VERSION = 'coach-v2.2.1';
+const VERSION = 'coach-v2.2.2';
 const SHELL = [
   './', './index.html', './css/app.css', './manifest.webmanifest',
   './js/app.js', './js/providers.js', './js/prompts.js', './js/store.js', './js/srs.js', './js/speech.js', './js/costs.js', './js/curriculum.js', './js/aipm.js',
@@ -25,8 +25,10 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return; // API traffic: network only
+  // cache: 'no-cache' makes the browser revalidate with the server (ETag) instead of serving its own
+  // HTTP cache, so a new release shows up on the next open even when the host sends max-age.
   e.respondWith(
-    fetch(req).then(res => {
+    fetch(req, { cache: 'no-cache' }).then(res => {
       if (res && res.ok) {
         const copy = res.clone();
         caches.open(VERSION).then(c => c.put(req, copy));
