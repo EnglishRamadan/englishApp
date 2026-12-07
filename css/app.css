@@ -292,3 +292,13 @@ textarea.input { resize: none; max-height: 120px; }
 .quiz-opts .btn.right { background: var(--accent); color: #fff; border-color: transparent; }
 .quiz-opts .btn.wrong { background: var(--danger); color: #fff; border-color: transparent; }
 .result-level { font-size: 56px; font-weight: 900; text-align: center; color: var(--primary); margin: 8px 0; }
+
+.level-pill.ai { background: #7c3aed; }
+.ai-card { border-inline-start: 4px solid #7c3aed; }
+.concept { direction: ltr; text-align: left; white-space: pre-line; line-height: 1.6; font-size: 15px; background: var(--bg); border-radius: 12px; padding: 12px; margin-top: 8px; }
+.kp { direction: ltr; text-align: left; padding-inline-start: 18px; margin: 6px 0; }
+.kp li { margin-bottom: 4px; }
+.kp.bad li { color: var(--danger); }
+.understand { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+.understand .col { background: var(--bg); border-radius: 10px; padding: 8px 10px; font-size: 13px; direction: ltr; text-align: left; }
+.understand .col b { display: block; margin-bottom: 4px; }

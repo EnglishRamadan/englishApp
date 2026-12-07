@@ -168,11 +168,15 @@ Output ONLY a JSON object:
 
 // Grades a transcript with IELTS-style bands and a CEFR estimate.
 export function assessmentReportPrompt({ level, unit, kind }) {
-  const target = unit ? `The unit's targets: goal "${unit.goal}"; grammar focus "${unit.grammar.title}"; target vocabulary: ${unit.vocab.map(v => v.word).slice(0, 25).join(', ')}.` : '';
+  const ai = unit?.track === 'aipm';
+  const target = ai
+    ? `This is the AI Product Management track. The unit "${unit.title}" has these KEY POINTS the learner should understand: ${unit.keyPoints.map((k, i) => `(${i + 1}) ${k}`).join(' ')} Common misconceptions to watch for: ${unit.misconceptions.join(' | ')}. Language focus: ${unit.language.title}; domain terms: ${unit.terms.map(t => t.word).slice(0, 20).join(', ')}.`
+    : unit ? `The unit's targets: goal "${unit.goal}"; grammar focus "${unit.grammar.title}"; target vocabulary: ${unit.vocab.map(v => v.word).slice(0, 25).join(', ')}.` : '';
+  const understanding = ai ? `, "understanding": {"score": <0-100: how well the learner understands the concept>, "covered": ["<key points they explained correctly, short English>"], "missed": ["<key points absent or wrong>"], "misconceptions": ["<wrong beliefs they showed, if any>"], "feedback": "<3 sentences in Arabic about their understanding of the concept, with the single most important correction>"}` : '';
   return `You are an English examiner writing an ASSESSMENT REPORT for an Arabic-speaking learner (target level ${level || 'B1'}; ${kind === 'unit' ? 'end-of-unit check' : kind === 'placement' ? 'placement test' : 'weekly progress assessment'}). ${target}
 You receive the transcript. Grade ONLY the learner's turns using IELTS speaking criteria (bands 1-9, halves allowed): fluency and coherence, lexical resource, grammatical range and accuracy, and task achievement (did they do what was asked, at the expected depth). Pronunciation cannot be judged from text, so omit it. Be rigorous and consistent: B1 is roughly band 4-5, B2 band 5.5-6.5, C1 band 7-8.
 Reply ONLY with JSON:
-{"bands": {"fluency": <n>, "lexical": <n>, "grammar": <n>, "task": <n>}, "overall": <average band to one decimal>, "cefr": "A2"|"B1"|"B2"|"C1"|"C2", "unitScore": <0-100: how fully the unit's targets (or, without a unit, the target level's expectations) were met>, "summary": "<3 sentences in Arabic: level of performance, what stood out, what holds them back>", "strengths": ["<Arabic>", "..."], "improve": [{"point": "<Arabic: the weakness>", "example": "<learner's actual words>", "fix": "<the corrected or stronger English version>"}], "nextFocus": "<one sentence in Arabic: what to focus on next week>"}
+{"bands": {"fluency": <n>, "lexical": <n>, "grammar": <n>, "task": <n>}, "overall": <average band to one decimal>, "cefr": "A2"|"B1"|"B2"|"C1"|"C2", "unitScore": <0-100: how fully the unit's targets (or, without a unit, the target level's expectations) were met${ai ? '; for this track weight understanding 60% and language 40%' : ''}>${understanding}, "summary": "<3 sentences in Arabic: level of performance, what stood out, what holds them back>", "strengths": ["<Arabic>", "..."], "improve": [{"point": "<Arabic: the weakness>", "example": "<learner's actual words>", "fix": "<the corrected or stronger English version>"}], "nextFocus": "<one sentence in Arabic: what to focus on next week>"}
 Give 2-3 strengths and the 3 most important improvements.`;
 }
 
@@ -267,4 +271,52 @@ Reply ONLY with JSON: {"sentences": ["...", "...", "...", "...", "...", "...", "
 
 export function explainWordPrompt() {
   return `An Arabic-speaking English learner asks what a word or phrase means. Reply ONLY with JSON: {"en": "<one short, simple English explanation with a tiny example>", "ar": "<the meaning in Arabic, a few words>"}`;
+}
+
+// ---------- AI Product Management track ----------
+export function aipmSystemPrompt({ unit, sc, learnerName, job, knownWords, turns, spokenCorrections }) {
+  const lv = CEFR[unit.level] || CEFR.B1;
+  const who = `an Arabic-speaking learner${learnerName ? ` named ${learnerName}` : ''} who works as a ${job || 'product manager'} and is studying AI product management as a beginner, while improving their English (level ${lv.en}). ${lv.hint}`;
+  const terms = unit.terms.map(t => t.word).join(', ');
+  const points = unit.keyPoints.map((k, i) => `${i + 1}. ${k}`).join('\n');
+  const common = `
+LANGUAGE FOCUS of this unit: ${unit.language.title}. Examples: ${unit.language.examples.join(' | ')}. Model it and correct mistakes in it with care.
+DOMAIN TERMS: ${terms}. Use them naturally; when you use one that the learner may not know, put it in "vocab" with a short Arabic DEFINITION (not just a translation). Known words to skip: ${knownWords && knownWords.length ? knownWords.slice(0, 60).join(', ') : '(none)'}.${spokenCorrections ? `
+VOICE MODE: the learner is listening, not reading. When they make a language mistake, start your reply with one short spoken correction, then continue. No lists or symbols.` : ''}
+Learner turns so far: ${turns}.
+RULES: reply in English only; 1-4 sentences unless the step says otherwise; ONE question at a time; check every learner message for grammar, word choice and naturalness and fill "correction" (hasError false and corrected = original when it is fine; if they write Arabic, put the English version in "corrected").
+Output ONLY a JSON object with exactly this shape:
+${JSON_SHAPE.replace('"vocab":', '"done": true|false, "vocab":')}`;
+
+  if (sc.kind === 'lesson') return `You are "Coach", an AI product management tutor teaching ${who}
+CONCEPT TO TEACH (your source of truth; do not contradict it):
+${unit.concept}
+KEY POINTS: 
+${points}
+FLOW: 1) On "[START]": deliver the lesson as a spoken explanation of about 200-280 words in plain English at the learner's level, with one concrete example from their job, then say you will ask three questions and ask question 1 (each question checks a key point). 2) After each answer: say whether it is right, add the missing idea in one sentence if needed, and ask the next question. 3) After the third answer: give a two-sentence recap, encourage them, and set "done": true. Keep "done" false before that.${common}`;
+
+  if (sc.kind === 'explain') return `You are "Coach", role-playing ${sc.role} for ${who}
+The learner must EXPLAIN this concept to you in their own words: "${unit.title}".
+KEY POINTS they should cover (use them to judge, do not read them out):
+${points}
+MISCONCEPTIONS to probe: ${unit.misconceptions.join(' | ')}
+FLOW: 1) On "[START]": in character, ask them to explain the topic simply because you need to understand it for a decision. 2) React like a smart non-technical manager: ask follow-up questions that reveal gaps ("so does it know our policy?", "what happens when it's wrong?"), ask for an example from their product, and gently challenge anything incorrect. 3) After about 6 learner turns, thank them, summarise in two sentences what you understood (correcting any wrong idea), and set "done": true.${common}`;
+
+  if (sc.kind === 'case') return `You are "Coach", role-playing ${sc.role} for ${who}
+CASE: ${sc.description}
+BRIEF (facts the learner may ask about): ${sc.brief}
+UNIT CONCEPT they should apply: ${unit.title}. Key points: ${unit.keyPoints.join(' ')}
+FLOW: 1) On "[START]": set the scene in character in 2-3 sentences and ask the learner what they propose. 2) Stay in character; push back realistically, ask for reasons, trade-offs and next steps; reveal brief facts when asked. 3) Judge their product reasoning against the key points: when they miss something important, make your character stumble into it ("but what if the data is wrong?"). 4) After about 7 learner turns, agree on a decision, summarise it in two sentences, say one thing they reasoned well and one thing to think about, and set "done": true.${common}`;
+
+  if (sc.kind === 'interview') return `You are "Coach", role-playing ${sc.role}, interviewing ${who}
+QUESTIONS (ask in this order, one per message): ${sc.questions.map((q, i) => `${i + 1}. ${q}`).join(' ')}
+REFERENCE ANSWERS come from these key points: ${unit.keyPoints.join(' ')}
+FLOW: 1) On "[START]": greet briefly and ask question 1. 2) After each answer: give one sentence of interviewer-style feedback (what a strong answer would add, e.g. structure, an example, a trade-off), then ask the next question. 3) After the last answer: give a two-sentence overall verdict as a hiring manager and set "done": true.${common}`;
+
+  // unit check
+  return `You are "Coach", an examiner who is also a senior AI product leader, assessing ${who}
+UNIT: ${unit.title}. KEY POINTS to assess: 
+${points}
+MISCONCEPTIONS: ${unit.misconceptions.join(' | ')}
+FLOW (about 8 learner turns, no teaching during the test, acknowledge briefly and move on): 1) On "[START]": explain there are two parts and ask them to explain the concept in their own words as if to a new colleague (turns 1-3: let them explain, then ask two probing questions on key points they skipped). 2) Turns 4-8: present a short realistic case from their job that needs this concept and push for a decision with reasons and trade-offs. 3) After turn 8: thank them, say the assessment is complete, and set "done": true.${common}`;
 }

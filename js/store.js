@@ -33,7 +33,7 @@ const DEFAULTS = {
     onboarded: false,
     job: '',               // the learner's job, used to personalise the curriculum (empty = default)
   },
-  profile: { level: null, placementAt: null, placementQuiz: null, unitId: null, unitProgress: {} }, // curriculum progress: unitProgress[unitId] = {done:[scenarioId], assessed:<0-100>}
+  profile: { level: null, placementAt: null, placementQuiz: null, unitId: null, aiUnitId: null, unitProgress: {} }, // curriculum progress: unitProgress[unitId] = {done:[scenarioId], assessed:<0-100>}
   assessments: [], // {id, at, kind:'weekly'|'unit'|'placement', unitId, level, bands:{...}, overall, cefr, summary, strengths:[], improve:[], sessionId}
   sessions: [],   // {id, scenarioId, title, emoji, startedAt, endedAt, messages:[], report}
   vocab: [],      // {id, word, meaning, example, addedAt, due, interval, reps, ease, lapses}

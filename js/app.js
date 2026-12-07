@@ -1,12 +1,13 @@
-import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt } from './prompts.js';
+import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt } from './prompts.js';
 import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
+import { AIPM, aiUnitById, nextAiUnit } from './aipm.js';
 import { PROVIDERS, getProvider, providerList, extractJSON, ProviderError, lastUsage } from './providers.js';
 import { resolvePrices, emptyUsage, addChatUsage, addSttUsage, addTtsUsage, fmtUSD, fmtLocal, fmtDuration } from './costs.js';
 import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -158,7 +159,7 @@ function renderHome() {
   $('#today-card .eyebrow').textContent = scUnit ? `📚 ${scUnit.title}` : 'محادثة النهاردة';
   $('#today-title').textContent = `${sc.title} — ${sc.ar}`;
   $('#today-desc').textContent = sc.description;
-  renderUnitCard();
+  renderUnitCard(); renderAiCard();
   $('#btn-start-today').onclick = () => startSession(sc);
   $('#btn-pick-scenario').onclick = () => showView('scenarios');
   $('#btn-free').onclick = () => startSession(freeScenario($('#free-topic').value.trim()));
@@ -233,15 +234,40 @@ function currentUnit() {
   if (!p.level) return null;
   return unitById(p.unitId) || firstUnitOfLevel(p.level);
 }
+function anyUnit(id) { return unitById(id) || aiUnitById(id); }
+function unitItems(u) { return u.scenarios || u.sessions; }
 function unitStats(u) {
   const p = store.unitProgress(u.id);
-  const done = u.scenarios.filter(sc => p.done.includes(sc.id)).length;
+  const items = unitItems(u);
+  const done = items.filter(sc => p.done.includes(sc.id)).length;
   const passed = p.assessed != null && p.assessed >= PASS_SCORE;
-  return { done, total: u.scenarios.length, passed, assessed: p.assessed, complete: done >= u.scenarios.length && passed };
+  return { done, total: items.length, passed, assessed: p.assessed, complete: done >= items.length && passed };
 }
 function nextScenarioInUnit(u) {
   const p = store.unitProgress(u.id);
-  return u.scenarios.find(sc => !p.done.includes(sc.id)) || ((p.assessed == null || p.assessed < PASS_SCORE) ? u.assessment : null);
+  return unitItems(u).find(sc => !p.done.includes(sc.id)) || ((p.assessed == null || p.assessed < PASS_SCORE) ? u.assessment : null);
+}
+// AI PM track
+function currentAiUnit() { return store.profile.aiUnitId ? (aiUnitById(store.profile.aiUnitId) || AIPM[0]) : null; }
+function startAiTrack() { store.setProfile({ aiUnitId: AIPM[0].id }); return AIPM[0]; }
+function renderAiCard() {
+  const u = currentAiUnit();
+  $('#btn-ai-open').onclick = () => { pathTrack = 'aipm'; showView('path'); };
+  $('#ai-card-n').hidden = !u; $('#ai-card-n').textContent = u ? `${u.n}/${AIPM.length}` : '';
+  if (!u) {
+    $('#ai-card-title').textContent = 'ذاكر AI PM بالإنجليزي';
+    $('#ai-card-sub').textContent = '8 وحدات من "إزاي الموديلات بتشتغل" لحد الاستراتيجية: درس مسموع، اشرحه بكلامك، حالات عملية، أسئلة مقابلات، واختبار يقيس الفهم واللغة.';
+    $('#ai-card-progress').hidden = true;
+    $('#btn-ai-main').textContent = '🎧 ابدأ أول درس'; $('#btn-ai-main').onclick = () => startSession(startAiTrack().sessions[0]);
+    return;
+  }
+  const st = unitStats(u);
+  $('#ai-card-title').textContent = `${u.n}. ${u.title} — ${u.ar}`;
+  $('#ai-card-sub').textContent = `${st.done}/${st.total} جلسة` + (st.assessed != null ? ` · اختبار الوحدة ${st.assessed}%` : '') + ` · لغة: ${u.language.title}`;
+  $('#ai-card-progress').hidden = false; $('#ai-card-progress i').style.width = `${Math.round(((st.done + (st.passed ? 1 : 0)) / (st.total + 1)) * 100)}%`; $('#ai-card-progress i').style.background = '#7c3aed';
+  const next = nextScenarioInUnit(u);
+  $('#btn-ai-main').textContent = next ? `${next.emoji} ${next.assessment ? 'اختبار الوحدة' : next.kind === 'lesson' ? 'الدرس' : next.kind === 'explain' ? 'اشرحه بكلامك' : next.kind === 'interview' ? 'أسئلة مقابلة' : next.title}` : 'افتح الوحدة';
+  $('#btn-ai-main').onclick = () => next ? startSession(next) : openUnit(u.id);
 }
 function todayScenario() {
   const u = currentUnit();
@@ -253,9 +279,17 @@ function setLevel(level, unitId) {
   store.setSettings({ level: LEVEL_FROM_CEFR[level] || 'intermediate' });
 }
 function maybeAdvanceUnit(unitId) {
-  const u = unitById(unitId); if (!u) return;
+  const u = anyUnit(unitId); if (!u) return;
   const st = unitStats(u);
-  if (!st.complete || store.profile.unitId !== unitId) return;
+  if (!st.complete) return;
+  if (u.track === 'aipm') {
+    if (store.profile.aiUnitId !== unitId) return;
+    const nx = nextAiUnit(unitId);
+    if (nx) { store.setProfile({ aiUnitId: nx.id }); toast(`🎉 خلصت وحدة "${u.title}". الجاية: ${nx.title}`, 5000); }
+    else toast('🏆 خلصت مسار AI Product Management كله!', 5000);
+    return;
+  }
+  if (store.profile.unitId !== unitId) return;
   const nx = nextUnit(unitId);
   if (nx) { store.setProfile({ unitId: nx.id, level: nx.level }); store.setSettings({ level: LEVEL_FROM_CEFR[nx.level] }); toast(`🎉 خلصت وحدة "${u.title}". الوحدة الجاية: ${nx.title}`, 5000); }
   else toast('🏆 خلصت المنهج كله! كمّل بالتقييم الأسبوعي والمحادثات الحرة.', 5000);
@@ -303,10 +337,13 @@ function renderUnitCard() {
 
 function openUnit(id) { openUnitId = id; showView('unit'); }
 
+let pathTrack = 'english';
 function renderPath() {
+  $$('#path-tracks .chip').forEach(c => { c.classList.toggle('active', c.dataset.track === pathTrack); c.onclick = () => { pathTrack = c.dataset.track; renderPath(); }; });
+  if (pathTrack === 'aipm') return renderAiPath();
   const prof = store.profile;
   const cur = currentUnit();
-  $('#path-level').hidden = !prof.level; $('#path-level').textContent = prof.level || '';
+  $('#path-level').hidden = !prof.level; $('#path-level').textContent = prof.level || ''; $('#path-level').classList.remove('ai');
   const st = $('#path-status'); st.innerHTML = '';
   if (!prof.level) {
     st.append(el('div', { class: 'eyebrow', text: 'ابدأ هنا' }), el('p', { text: 'المنهج مبني على CEFR (B1+ → B2 → C1) ومفصّل على شغلك كـ ' + learnerJob() + '. كل وحدة: هدف، قاعدة، مفردات، 4 سيناريوهات، واختبار وحدة. أول خطوة: اختبار تحديد المستوى (15 سؤال + اختبار كلام اختياري).' }),
@@ -338,8 +375,31 @@ function renderPath() {
       ]));
     });
   }
+  renderAssessmentList(store.assessments.filter(a => (a.track || 'english') === 'english' && (a.kind !== 'placement' || a.overall)));
+}
+function renderAiPath() {
+  const u = currentAiUnit();
+  $('#path-level').hidden = !u; $('#path-level').textContent = u ? `${u.n}/${AIPM.length}` : ''; $('#path-level').classList.add('ai');
+  const st = $('#path-status'); st.innerHTML = '';
+  const doneUnits = AIPM.filter(x => unitStats(x).complete).length;
+  st.append(el('div', { class: 'eyebrow', text: `🤖 AI Product Management · ${doneUnits}/${AIPM.length} وحدة مكتملة` }),
+    el('b', { text: u ? `الوحدة الحالية: ${u.title}` : 'مسار موازي: تذاكر مفاهيم AI PM وأنت بتتدرب على الإنجليزي' }),
+    el('div', { class: 'progress' }, [el('i', { style: `width:${Math.round(doneUnits / AIPM.length * 100)}%; background:#7c3aed` })]),
+    el('p', { class: 'muted small', text: 'كل وحدة: درس مسموع بأسئلة فهم → اشرح المفهوم بكلامك لمدير غير تقني → حالتين عمليتين من شغلك → أسئلة مقابلات AI PM → اختبار وحدة بيقيّم الإنجليزي (Band) والفهم (%).' }),
+    el('div', { class: 'row gap wrap' }, [el('button', { class: 'btn primary', onclick: () => { const cu = u || startAiTrack(); const nx = nextScenarioInUnit(cu); nx ? startSession(nx) : openUnit(cu.id); } }, u ? 'كمّل الجلسة الجاية' : '🎧 ابدأ أول درس'), u ? el('button', { class: 'btn', onclick: () => openUnit(u.id) }, 'افتح الوحدة الحالية') : null]));
+  const box = $('#path-levels'); box.innerHTML = '';
+  AIPM.forEach(x => {
+    const s = unitStats(x);
+    box.append(el('div', { class: 'unit-row' + (u?.id === x.id ? ' current' : s.complete ? ' done' : ''), onclick: () => openUnit(x.id) }, [
+      el('div', { class: 't' }, [el('span', { class: 'n', text: `${x.n}.` }), x.title, s.complete ? ' ✅' : u?.id === x.id ? ' ▶' : '', ' ', el('span', { class: 'tag', text: x.level })]),
+      el('div', { class: 'd', text: `${x.ar} · ${x.language.title}` }),
+      el('div', { class: 'progress' }, [el('i', { style: `width:${Math.round(((s.done + (s.passed ? 1 : 0)) / (s.total + 1)) * 100)}%; background:#7c3aed` })]),
+    ]));
+  });
+  renderAssessmentList(store.assessments.filter(a => a.track === 'aipm'));
+}
+function renderAssessmentList(list) {
   const al = $('#path-assessments'); al.innerHTML = '';
-  const list = store.assessments.filter(a => a.kind !== 'placement' || a.overall);
   if (!list.length) { al.append(el('div', { class: 'empty', text: 'التقييمات بتظهر هنا بعد أول تقييم أسبوعي أو اختبار وحدة.' })); return; }
   const graded = list.filter(a => a.overall);
   if (graded.length >= 2) al.append(el('div', { class: 'card' }, [el('div', { class: 'eyebrow', text: 'تطور الـ Band (آخر 12 تقييم)' }), el('div', { class: 'trend' }, graded.slice(-12).map(a => el('i', { class: a.kind, style: `height:${Math.max(6, a.overall / 9 * 100)}%`, title: `${a.overall}` })))]));
@@ -347,13 +407,14 @@ function renderPath() {
     const sess = store.sessions.find(x => x.id === a.sessionId);
     al.append(el('div', { class: 'assess-row', onclick: () => sess && showReport(sess) }, [
       el('div', { class: 'em', text: a.kind === 'weekly' ? '📝' : a.kind === 'unit' ? '🏁' : '🎯' }),
-      el('div', {}, [el('div', { class: 't', text: a.kind === 'weekly' ? 'تقييم أسبوعي' : a.kind === 'unit' ? `اختبار وحدة: ${unitById(a.unitId)?.title || ''}` : 'اختبار تحديد المستوى' }), el('div', { class: 'd', text: new Date(a.at).toLocaleDateString('ar-EG') + (a.unitScore != null ? ` · ${a.unitScore}%` : '') })]),
+      el('div', {}, [el('div', { class: 't', text: a.kind === 'weekly' ? 'تقييم أسبوعي' : a.kind === 'unit' ? `اختبار وحدة: ${anyUnit(a.unitId)?.title || ''}` : 'اختبار تحديد المستوى' }), el('div', { class: 'd', text: new Date(a.at).toLocaleDateString('ar-EG') + (a.unitScore != null ? ` · ${a.unitScore}%` : '') + (a.understanding?.score != null ? ` · فهم ${a.understanding.score}%` : '') })]),
       el('div', { class: 'sc' }, [el('b', { text: a.overall ? String(a.overall) : a.cefr || '' }), el('small', { text: a.overall ? `Band · ${a.cefr}` : '' })]),
     ]));
   }
 }
 
 function renderUnit(id) {
+  if (aiUnitById(id)) return renderAiUnit(aiUnitById(id));
   const u = unitById(id); if (!u) { showView('path'); return; }
   const s = unitStats(u); const p = store.unitProgress(u.id);
   const cur = currentUnit();
@@ -383,6 +444,49 @@ function renderUnit(id) {
     sl.append(el('div', { class: 'scn-row' + (done ? ' done' : ''), onclick: () => startSession(sc) }, [el('div', { class: 'em', text: sc.emoji }), el('div', {}, [el('div', { class: 't', text: sc.title }), el('div', { class: 'd', text: sc.ar + ' — ' + sc.description })]), el('div', { class: 'chk', text: done ? '✅' : '▶' })]));
   }
   sl.append(el('div', { class: 'scn-row assess', onclick: () => startSession(u.assessment) }, [el('div', { class: 'em', text: '🏁' }), el('div', {}, [el('div', { class: 't', text: u.assessment.title }), el('div', { class: 'd', text: u.assessment.ar + ' — ' + u.assessment.description + (s.done < s.total ? ' (يفضّل تخلص السيناريوهات الأول)' : '') })]), el('div', { class: 'chk', text: s.passed ? '✅' : s.assessed != null ? `${s.assessed}%` : '▶' })]));
+  b.append(sl);
+}
+
+function renderAiUnit(u) {
+  const s = unitStats(u); const p = store.unitProgress(u.id);
+  const cur = currentAiUnit();
+  $('#unit-title').textContent = `${u.n}. ${u.title}`; $('#unit-ar').textContent = `🤖 AI PM · ${u.ar} · لغة ${u.level}`;
+  const b = $('#unit-body'); b.innerHTML = '';
+  const pct = Math.round(((s.done + (s.passed ? 1 : 0)) / (s.total + 1)) * 100);
+  b.append(el('div', { class: 'card' }, [
+    el('div', { class: 'eyebrow', text: `📖 المفهوم · ${s.done}/${s.total} جلسة · اختبار الوحدة ${s.assessed != null ? s.assessed + '%' : 'لسه'}` }),
+    el('p', { class: 'muted small', text: u.conceptAr }),
+    el('div', { class: 'concept', text: u.concept }),
+    el('div', { class: 'progress' }, [el('i', { style: `width:${pct}%; background:#7c3aed` })]),
+    el('div', { class: 'row gap wrap', style: 'margin-top:10px' }, [
+      el('button', { class: 'btn primary', onclick: () => startSession(u.sessions[0]) }, '🎧 اسمع الدرس'),
+      cur?.id !== u.id ? el('button', { class: 'btn small', onclick: () => { store.setProfile({ aiUnitId: u.id }); toast('بقت وحدتك الحالية'); renderAiUnit(u); } }, 'اجعلها وحدتي الحالية') : null,
+    ]),
+  ]));
+  b.append(el('div', { class: 'card' }, [
+    el('div', { class: 'eyebrow', text: '🎯 النقاط الأساسية (اللي بيتقاس عليها الفهم)' }),
+    el('ol', { class: 'kp' }, u.keyPoints.map(k => el('li', { text: k }))),
+    el('div', { class: 'eyebrow', style: 'margin-top:8px', text: '⚠️ أخطاء شائعة في الفهم' }),
+    el('ul', { class: 'kp bad' }, u.misconceptions.map(k => el('li', { text: k }))),
+  ]));
+  const known = new Set(store.knownWords().map(w => w.toLowerCase()));
+  b.append(el('div', { class: 'card' }, [
+    el('div', { class: 'row between' }, [el('div', { class: 'eyebrow', text: `🧠 مصطلحات المجال (${u.terms.length})` }), el('button', { class: 'btn small', onclick: () => { const n = store.addVocab(u.terms.map(v => ({ word: v.word, meaning: v.meaning, example: '' }))); toast(n ? `اتضاف ${n} مصطلح للمراجعة` : 'كل المصطلحات موجودة'); renderAiUnit(u); updateDueBadge(); } }, 'أضف الكل للمراجعة')]),
+    el('div', { class: 'vocab-grid' }, u.terms.map(v => el('span', { class: 'vchip' + (known.has(v.word.toLowerCase()) ? ' saved' : ''), onclick: () => { store.addVocab([{ word: v.word, meaning: v.meaning, example: '' }]); toast('اتحفظ: ' + v.word); renderAiUnit(u); } }, [v.word, el('small', { text: v.meaning })]))),
+  ]));
+  b.append(el('div', { class: 'card' }, [
+    el('div', { class: 'eyebrow', text: '📐 التركيز اللغوي' }),
+    el('b', { text: u.language.title, dir: 'ltr', style: 'display:block;text-align:left' }),
+    el('p', { class: 'muted small', text: u.language.ar }),
+    ...u.language.examples.map(x => el('div', { class: 'grammar-ex', text: x })),
+  ]));
+  const sl = el('div');
+  sl.append(el('h3', { class: 'section-title', text: 'الجلسات (بالترتيب)' }));
+  for (const sc of u.sessions) {
+    const done = p.done.includes(sc.id);
+    sl.append(el('div', { class: 'scn-row' + (done ? ' done' : ''), onclick: () => startSession(sc) }, [el('div', { class: 'em', text: sc.emoji }), el('div', {}, [el('div', { class: 't', text: sc.title }), el('div', { class: 'd', text: sc.ar + ' — ' + sc.description })]), el('div', { class: 'chk', text: done ? '✅' : '▶' })]));
+  }
+  sl.append(el('div', { class: 'scn-row assess', onclick: () => startSession(u.assessment) }, [el('div', { class: 'em', text: '🏁' }), el('div', {}, [el('div', { class: 't', text: u.assessment.title }), el('div', { class: 'd', text: u.assessment.ar + ' — ' + u.assessment.description })]), el('div', { class: 'chk', text: s.passed ? '✅' : s.assessed != null ? `${s.assessed}%` : '▶' })]));
   b.append(sl);
 }
 
@@ -443,7 +547,7 @@ function finishPlacement(sess) {
 
 async function gradeAssessment(sess) {
   const kind = sess.mode === 'assess' ? 'weekly' : 'unit';
-  const unit = sess.unitId ? unitById(sess.unitId) : currentUnit();
+  const unit = sess.unitId ? anyUnit(sess.unitId) : currentUnit();
   const level = unit?.level || store.profile.level || 'B1';
   const transcript = sess.messages.filter(m => !m.hidden).map(m => `${m.role === 'user' ? 'Learner' : 'Examiner'}: ${m.text}`).join('\n');
   const raw = await ask({ system: assessmentReportPrompt({ level, unit: kind === 'unit' ? unit : null, kind }), messages: [{ role: 'user', content: 'TRANSCRIPT:\n' + transcript + '\n\nWrite the assessment report JSON now.' }] });
@@ -453,21 +557,25 @@ async function gradeAssessment(sess) {
   const bands = { fluency: num(d.bands.fluency), lexical: num(d.bands.lexical), grammar: num(d.bands.grammar), task: num(d.bands.task) };
   const vals = Object.values(bands).filter(x => x != null);
   const overall = num(d.overall) ?? (vals.length ? Math.round(vals.reduce((a, x) => a + x, 0) / vals.length * 2) / 2 : null);
-  const a = { id: uid(), at: Date.now(), kind, unitId: kind === 'unit' ? unit?.id : (unit?.id || null), level, bands, overall, cefr: d.cefr || level, unitScore: num(d.unitScore), summary: d.summary || '', strengths: d.strengths || [], improve: d.improve || [], nextFocus: d.nextFocus || '', sessionId: sess.id };
+  const a = { id: uid(), at: Date.now(), kind, track: unit?.track || 'english', unitId: kind === 'unit' ? unit?.id : (unit?.id || null), level, bands, overall, cefr: d.cefr || level, unitScore: num(d.unitScore), understanding: d.understanding || null, summary: d.summary || '', strengths: d.strengths || [], improve: d.improve || [], nextFocus: d.nextFocus || '', sessionId: sess.id };
   store.addAssessment(a);
   sess.assessment = a;
   if (kind === 'unit' && unit) {
     store.setUnitAssessed(unit.id, a.unitScore ?? Math.round((overall || 0) / 9 * 100));
     maybeAdvanceUnit(unit.id);
   }
-  return { score: overall ? Math.round(overall / 9 * 10) : null, summary: a.summary, strengths: a.strengths, mistakes: (a.improve || []).map(x => ({ original: x.example || '', corrected: x.fix || '', note: x.point || '' })), tips: a.nextFocus ? [a.nextFocus] : [], phrases: [] };
+  return { score: overall ? Math.round(overall / 9 * 10) : null, summary: a.summary + (a.understanding?.feedback ? ' ' + a.understanding.feedback : ''), strengths: a.strengths, mistakes: (a.improve || []).map(x => ({ original: x.example || '', corrected: x.fix || '', note: x.point || '' })), tips: a.nextFocus ? [a.nextFocus] : [], phrases: [] };
 }
 function bandEl(label, v) { return el('div', { class: 'band' }, [el('b', { text: v == null ? '—' : String(v) }), el('span', { text: label })]); }
 function assessmentCard(a) {
   return el('div', { class: 'card' }, [
     el('div', { class: 'eyebrow', text: (a.kind === 'weekly' ? '📝 التقييم الأسبوعي' : '🏁 اختبار الوحدة') + ` · Band ${a.overall ?? '—'} · ${a.cefr}` + (a.unitScore != null ? ` · ${a.unitScore}%` : '') }),
     el('div', { class: 'bands' }, [bandEl('طلاقة', a.bands.fluency), bandEl('مفردات', a.bands.lexical), bandEl('قواعد', a.bands.grammar), bandEl('المهمة', a.bands.task)]),
-    a.kind === 'unit' && a.unitScore != null ? el('p', { class: 'muted small', text: a.unitScore >= PASS_SCORE ? '✅ عدّيت الوحدة.' : `تحتاج ${PASS_SCORE}% عشان تعدّي الوحدة. راجع القاعدة والمفردات وأعد الاختبار.` }) : null,
+    a.understanding ? el('div', {}, [el('div', { class: 'eyebrow', style: 'margin-top:8px', text: `🧠 فهم المفهوم: ${a.understanding.score ?? '—'}%` }), el('div', { class: 'understand' }, [
+      el('div', { class: 'col' }, [el('b', { text: '✅ Covered' }), ...(a.understanding.covered || []).map(x => el('div', { text: '• ' + x }))]),
+      el('div', { class: 'col' }, [el('b', { text: '❌ Missed' }), ...(a.understanding.missed || []).map(x => el('div', { text: '• ' + x })), ...(a.understanding.misconceptions || []).map(x => el('div', { text: '⚠️ ' + x }))]),
+    ])]) : null,
+    a.kind === 'unit' && a.unitScore != null ? el('p', { class: 'muted small', text: a.unitScore >= PASS_SCORE ? '✅ عدّيت الوحدة.' : `تحتاج ${PASS_SCORE}% عشان تعدّي الوحدة. راجع ${a.track === 'aipm' ? 'المفهوم والنقاط الأساسية' : 'القاعدة والمفردات'} وأعد الاختبار.` }) : null,
   ]);
 }
 
@@ -490,7 +598,7 @@ async function startSession(scenario, { drive = false, minutes = null, quiet = f
   session = store.addSession({
     id: uid(), scenarioId: scenario.id, scenario, title: scenario.title, emoji: scenario.emoji, mode: scenario.mode || 'scenario',
     startedAt: Date.now(), endedAt: null, messages: [], report: null, usage: emptyUsage(),
-    plannedMin: mins, focus: weeklyFocus(), unitId: scenario.unitId || null, assessment: !!scenario.assessment, ...extra,
+    plannedMin: mins, focus: weeklyFocus(), unitId: scenario.unitId || null, assessment: !!scenario.assessment, track: scenario.track || null, kind: scenario.kind || null, ...extra,
   });
   showView('chat');
   if (drive) showDrive();
@@ -523,6 +631,10 @@ function systemFor(sess) {
     const elapsed = Math.floor((Date.now() - sess.startedAt) / 60000);
     const left = sess.plannedMin - elapsed;
     timing = `the session is planned for ${sess.plannedMin} minutes; ${elapsed} have passed. ` + (left <= 0 ? 'Time is up: say a warm goodbye now, in one or two sentences, and do not ask another question.' : left <= 2 ? 'Start wrapping up naturally.' : 'Keep the conversation going.');
+  }
+  if (sess.track === 'aipm') {
+    const u = aiUnitById(sess.unitId); const sc = sess.scenario;
+    if (u) return aipmSystemPrompt({ unit: u, sc, learnerName: s.name, job: learnerJob(), knownWords: store.knownWords(), turns, spokenCorrections: spoken });
   }
   const unit = sess.unitId ? unitById(sess.unitId) : null;
   return coachSystemPrompt({ scenario: sess.scenario, level: s.level, learnerName: s.name, knownWords: store.knownWords(), focus: sess.focus ? FOCUS_EN[sess.focus] : '', timing, spokenCorrections: spoken, unit, job: unit || sess.scenarioId === 'free' ? learnerJob() : '', assessment: !!sess.assessment, turns });
@@ -639,7 +751,7 @@ async function sendToCoach(text, { hidden = false } = {}) {
       if (card) { store.updateVocab(card.id, schedule(card, data.grade.result === 'correct' ? 2 : 0)); session.quizResults = session.quizResults || []; session.quizResults.push(data.grade.result); }
     }
     if (session.mode === 'placement' && data?.placement?.level) session.placement = data.placement;
-    const gradedMode = session.mode === 'vocab' || session.mode === 'placement' || session.mode === 'assess' || session.assessment;
+    const gradedMode = session.mode === 'vocab' || session.mode === 'placement' || session.mode === 'assess' || session.assessment || session.track === 'aipm';
     const finished = (gradedMode && data?.done === true && !hidden) || (session.plannedMin && Date.now() - session.startedAt >= session.plannedMin * 60000 && !hidden);
     store.updateSession(session.id, { messages: session.messages, quizResults: session.quizResults, placement: session.placement });
     typing.remove();
