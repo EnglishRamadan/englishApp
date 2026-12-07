@@ -2,13 +2,14 @@ import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, co
 import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
 import { AIPM, aiUnitById, nextAiUnit } from './aipm.js';
 import { adhkarList, periodForNow, PERIOD_AR } from './adhkar.js';
+import { blobStore } from './blobstore.js';
 import { PROVIDERS, getProvider, providerList, extractJSON, ProviderError, lastUsage } from './providers.js';
 import { resolvePrices, emptyUsage, addChatUsage, addSttUsage, addTtsUsage, fmtUSD, fmtLocal, fmtDuration } from './costs.js';
 import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.3.0';
+const VERSION = '2.3.1';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -990,6 +991,8 @@ function adhkarChunks(item, full) {
 async function playAdhkar(period, { beforeStudy = false } = {}) {
   if (adhkar) return false;
   speech.unlockAudio();
+  const au = (store.settings.adhkarAudio || {})[period];
+  if (au?.kind) return playAdhkarAudio(period, au, { beforeStudy });
   const items = adhkarList(period);
   adhkar = { paused: false, skip: false, stop: false, rate: Number(store.settings.adhkarRate) || 1 };
   showDrive(); setAdhkarUI(true); keepAwake(true);
@@ -1027,12 +1030,126 @@ async function playAdhkar(period, { beforeStudy = false } = {}) {
   }
   return true;
 }
+// ----- recorded adhkar: local file / direct URL (speed control) or SoundCloud embed -----
+let adhkarAudioEl = null;
+const fmtTime = (s) => { s = Math.max(0, Math.floor(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+async function playAdhkarAudio(period, au, { beforeStudy = false } = {}) {
+  adhkar = { paused: false, skip: false, stop: false, rate: Number(store.settings.adhkarRate) || 1, audio: au.kind !== 'sc' };
+  showDrive(); setAdhkarUI(true); keepAwake(true);
+  $('#drive-title').textContent = `🤲 ${PERIOD_AR[period]} · ${au.name || (au.kind === 'sc' ? 'SoundCloud' : 'تسجيل')}`;
+  $('#drive-timer').textContent = '';
+  $('#adhkar-back').hidden = au.kind === 'sc'; $('#adhkar-next').textContent = au.kind === 'sc' ? '⏭ تخطي' : '⏩ 30 ث';
+  $('#adhkar-slower').disabled = $('#adhkar-faster').disabled = au.kind === 'sc';
+  let finished = false;
+  try {
+    if (au.kind === 'sc') finished = await playSoundCloud(au.url);
+    else {
+      let src = au.url;
+      if (au.kind === 'file') { const blob = await blobStore.get(`adhkar-${period}`); if (!blob) throw new Error('الملف مش موجود على الجهاز. ارفعه تاني من الإعدادات.'); src = URL.createObjectURL(blob); }
+      finished = await playAudioFile(src, PERIOD_AR[period]);
+      if (au.kind === 'file') URL.revokeObjectURL(src);
+    }
+  } catch (e) { toast('تشغيل التسجيل فشل: ' + (e?.message || e), 5000); }
+  finally {
+    adhkar = null; setAdhkarUI(false); $('#adhkar-embed').hidden = true; $('#adhkar-embed').innerHTML = '';
+    $('#adhkar-back').hidden = true; $('#adhkar-next').textContent = '⏭ التالي'; $('#adhkar-slower').disabled = $('#adhkar-faster').disabled = false;
+    $('#drive-coach').classList.remove('audio-time');
+    if (beforeStudy) { setDriveState(finished ? '✅ تمت الأذكار، نبدأ الدراسة' : '⏭ نبدأ الدراسة'); try { await speech.speak('Let us start your lesson.', { rate: store.settings.ttsRate }); } catch {} }
+    else { hideDrive(); keepAwake(false); }
+  }
+  return true;
+}
+function playAudioFile(src, title) {
+  return new Promise((resolve) => {
+    const a = adhkarAudioEl || (adhkarAudioEl = new Audio());
+    a.src = src; a.playbackRate = adhkar.rate; a.preservesPitch = true; a.preload = 'auto';
+    $('#drive-coach').textContent = '0:00'; $('#drive-coach').classList.add('audio-time');
+    const tick = () => { if (!adhkar) return; $('#drive-coach').textContent = `${fmtTime(a.currentTime)} / ${fmtTime(a.duration)}`; $('#drive-you').textContent = `السرعة ×${adhkar.rate.toFixed(2)}${adhkar.paused ? ' · متوقف' : ''}`; };
+    const end = (ok) => { a.ontimeupdate = a.onended = a.onerror = null; try { a.pause(); } catch {} clearInterval(iv); try { navigator.mediaSession?.setActionHandler('play', null); navigator.mediaSession?.setActionHandler('pause', null); } catch {} resolve(ok); };
+    a.ontimeupdate = tick; a.onended = () => end(true); a.onerror = () => { toast('الملف الصوتي مش بيشتغل.'); end(false); };
+    const iv = setInterval(() => {
+      if (!adhkar) return;
+      if (adhkar.stop) return end(false);
+      if (adhkar.skip) { adhkar.skip = false; a.currentTime = Math.min((a.duration || 0) - 1, a.currentTime + 30); }
+      if (adhkar.back) { adhkar.back = false; a.currentTime = Math.max(0, a.currentTime - 15); }
+      if (a.playbackRate !== adhkar.rate) a.playbackRate = adhkar.rate;
+      if (adhkar.paused && !a.paused) a.pause();
+      if (!adhkar.paused && a.paused && !a.ended) a.play().catch(() => {});
+      tick();
+    }, 250);
+    setDriveState(`🎵 ${title}`, 'speaking');
+    try {
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.metadata = new MediaMetadata({ title, artist: 'English Coach' });
+        navigator.mediaSession.setActionHandler('play', () => { if (adhkar) adhkar.paused = false; });
+        navigator.mediaSession.setActionHandler('pause', () => { if (adhkar) adhkar.paused = true; });
+        navigator.mediaSession.setActionHandler('seekbackward', () => { if (adhkar) adhkar.back = true; });
+        navigator.mediaSession.setActionHandler('seekforward', () => { if (adhkar) adhkar.skip = true; });
+      }
+    } catch {}
+    a.play().catch(() => { toast('اضغط ▶️ استمرار عشان يبدأ الصوت'); if (adhkar) { adhkar.paused = true; $('#adhkar-pause').textContent = '▶️ استمرار'; } });
+  });
+}
+function loadScript(src) { return new Promise((res, rej) => { if (document.querySelector(`script[src="${src}"]`)) return res(); const s = el('script', { src }); s.onload = res; s.onerror = () => rej(new Error('تعذر تحميل مشغّل ساوند كلاود')); document.head.append(s); }); }
+async function playSoundCloud(url) {
+  const box = $('#adhkar-embed'); box.hidden = false; box.innerHTML = '';
+  $('#drive-coach').textContent = ''; $('#drive-you').textContent = 'اضغط ▶ في المشغّل لو ما بدأش لوحده. السرعة مش متاحة في ساوند كلاود.';
+  setDriveState('🎵 ساوند كلاود', 'speaking');
+  const frame = el('iframe', { src: `https://w.soundcloud.com/player/?url=${encodeURIComponent(url)}&auto_play=true&hide_related=true&show_comments=false&show_user=false&visual=false&color=%232563eb`, allow: 'autoplay', scrolling: 'no' });
+  box.append(frame);
+  let widget = null;
+  try { await loadScript('https://w.soundcloud.com/player/api.js'); widget = window.SC?.Widget?.(frame); } catch {}
+  return new Promise((resolve) => {
+    let done = false;
+    const end = (ok) => { if (done) return; done = true; clearInterval(iv); try { widget?.pause(); } catch {} resolve(ok); };
+    if (widget) {
+      try {
+        widget.bind(window.SC.Widget.Events.FINISH, () => end(true));
+        widget.bind(window.SC.Widget.Events.PLAY_PROGRESS, (e) => { if (adhkar) $('#drive-coach').textContent = fmtTime((e.currentPosition || 0) / 1000); });
+      } catch {}
+    }
+    const iv = setInterval(() => {
+      if (!adhkar) return end(false);
+      if (adhkar.stop || adhkar.skip) return end(adhkar.skip);
+      if (widget) { try { if (adhkar.paused) widget.pause(); else widget.isPaused?.((p) => { if (p && adhkar && !adhkar.paused && adhkar.userPaused) widget.play(); }); } catch {} }
+    }, 300);
+  });
+}
+function renderAdhkarAudioFields() {
+  const box = $('#adhkar-audio-fields'); if (!box) return; box.innerHTML = '';
+  const cfg = store.settings.adhkarAudio || { m: null, e: null };
+  for (const p of ['m', 'e']) {
+    const cur = cfg[p];
+    const status = el('span', { class: 'st', text: cur ? (cur.kind === 'file' ? `📁 ${cur.name || 'ملف'}${cur.size ? ` (${(cur.size / 1048576).toFixed(1)} MB)` : ''}` : cur.kind === 'sc' ? `☁️ ساوند كلاود: ${cur.url}` : `🔗 ${cur.url}`) : 'مفيش تسجيل: هتتقري بالصوت الآلي' });
+    const fileInput = el('input', { type: 'file', accept: 'audio/*', hidden: true });
+    fileInput.onchange = async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      try { await blobStore.put(`adhkar-${p}`, f); store.setSettings({ adhkarAudio: { ...cfg, [p]: { kind: 'file', name: f.name, size: f.size } } }); toast('اتخزن على جهازك ✅'); }
+      catch (err) { toast('مقدرتش أخزن الملف: ' + (err?.message || err), 4000); }
+      renderAdhkarAudioFields();
+    };
+    const linkBtn = el('button', { class: 'btn small', onclick: () => {
+      const inp = el('input', { class: 'input', dir: 'ltr', placeholder: 'https://soundcloud.com/… أو رابط mp3 مباشر', value: cur && cur.kind !== 'file' ? cur.url : '' });
+      modal({ title: `رابط ${PERIOD_AR[p]}`, body: el('div', {}, [inp, el('p', { class: 'muted small', text: 'رابط ساوند كلاود بيتشغل في مشغّلهم جوه التطبيق (بدون تحكم في السرعة). الرابط المباشر لملف mp3 بيتشغل بتحكم كامل.' })]), actions: [{ label: 'إلغاء' }, { label: 'حفظ', primary: true, onClick: () => {
+        const url = inp.value.trim(); if (!url) return;
+        const sc = /soundcloud\.com/i.test(url);
+        store.setSettings({ adhkarAudio: { ...store.settings.adhkarAudio, [p]: { kind: sc ? 'sc' : 'url', url, name: sc ? 'SoundCloud' : url.split('/').pop() } } });
+        renderAdhkarAudioFields();
+      } }] });
+    } }, '🔗 رابط');
+    const clearBtn = cur ? el('button', { class: 'btn small danger-ghost', onclick: async () => { if (cur.kind === 'file') { try { await blobStore.del(`adhkar-${p}`); } catch {} } store.setSettings({ adhkarAudio: { ...store.settings.adhkarAudio, [p]: null } }); renderAdhkarAudioFields(); } }, 'حذف') : null;
+    box.append(el('div', { class: 'audio-row' }, [el('b', { text: PERIOD_AR[p], style: 'min-width:90px' }), status]),
+      el('div', { class: 'audio-row' }, [el('label', { class: 'btn small' }, ['📁 اختار ملف', fileInput]), linkBtn, clearBtn]));
+  }
+}
+
 function bindAdhkar() {
-  const bump = (d) => { if (!adhkar) return; adhkar.rate = Math.max(0.7, Math.min(1.4, +(adhkar.rate + d).toFixed(2))); store.setSettings({ adhkarRate: adhkar.rate }); toast(`السرعة ×${adhkar.rate.toFixed(2)}`, 1200); speech.stopSpeaking(); };
+  const bump = (d) => { if (!adhkar) return; adhkar.rate = Math.max(0.6, Math.min(2, +(adhkar.rate + d).toFixed(2))); store.setSettings({ adhkarRate: adhkar.rate }); toast(`السرعة ×${adhkar.rate.toFixed(2)}`, 1200); if (!adhkar.audio) speech.stopSpeaking(); };
   $('#adhkar-slower').onclick = () => bump(-0.1);
   $('#adhkar-faster').onclick = () => bump(0.1);
-  $('#adhkar-next').onclick = () => { if (!adhkar) return; adhkar.skip = true; adhkar.paused = false; speech.stopSpeaking(); };
-  $('#adhkar-pause').onclick = (e) => { if (!adhkar) return; adhkar.paused = !adhkar.paused; e.currentTarget.textContent = adhkar.paused ? '▶️ استمرار' : '⏸ إيقاف'; if (adhkar.paused) { speech.stopSpeaking(); setDriveState('⏸ متوقف'); } };
+  $('#adhkar-next').onclick = () => { if (!adhkar) return; adhkar.skip = true; if (!adhkar.audio) { adhkar.paused = false; speech.stopSpeaking(); } };
+  $('#adhkar-back').onclick = () => { if (adhkar) adhkar.back = true; };
+  $('#adhkar-pause').onclick = (e) => { if (!adhkar) return; adhkar.paused = !adhkar.paused; adhkar.userPaused = adhkar.paused; e.currentTarget.textContent = adhkar.paused ? '▶️ استمرار' : '⏸ إيقاف'; if (adhkar.paused) { if (!adhkar.audio) speech.stopSpeaking(); setDriveState('⏸ متوقف'); } else if (adhkar.audio) setDriveState('🎵 الأذكار', 'speaking'); };
   $('#adhkar-stop').onclick = () => { if (!adhkar) return; adhkar.stop = true; adhkar.paused = false; speech.stopSpeaking(); };
 }
 
@@ -1683,6 +1800,7 @@ function renderSettings() {
   $('#s-adhkar-full').checked = !!s.adhkarFull;
   $('#s-adhkar-note').textContent = speech.canSpeakArabic() ? 'الصوت العربي متاح على الجهاز ده.' : '⚠️ مفيش صوت عربي في المتصفح ده. فعّل المحرك السحابي (OpenAI) من قسم الصوت عشان الأذكار تتقري.';
   $('#s-yt-key').value = s.ytKey || ''; $('#s-yt-topics').value = s.ytTopics || '';
+  renderAdhkarAudioFields();
   $('#s-bargein').checked = !!s.bargeIn;
   $('#app-version').textContent = VERSION;
   $('#mic-log').textContent = '';

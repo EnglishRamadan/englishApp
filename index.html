@@ -430,11 +430,14 @@
         <div class="eyebrow">الأذكار 🤲</div>
         <label class="field">
           <span>سرعة قراءة الأذكار</span>
-          <input id="s-adhkar-rate" class="input" type="range" min="0.7" max="1.4" step="0.05">
+          <input id="s-adhkar-rate" class="input" type="range" min="0.6" max="2" step="0.05">
           <small class="muted" id="s-adhkar-rate-val"></small>
         </label>
         <label class="toggle"><input type="checkbox" id="s-adhkar-full"><span>تكرار كامل للأذكار الطويلة (100 مرة). لو مقفول: يقرأها 10 مرات وتكمّل أنت</span></label>
         <p class="muted small" id="s-adhkar-note"></p>
+        <div class="eyebrow" style="margin-top:12px">🎵 تسجيل صوتي بدل القراءة الآلية</div>
+        <p class="muted small">الأفضل: ملف mp3 على جهازك (بيتخزن في التطبيق، بيشتغل أوفلاين، وبتتحكم في سرعته وتقدّم وتأخّر). أو رابط ساوند كلاود (بيشتغل جوه التطبيق لكن بدون تحكم في السرعة).</p>
+        <div id="adhkar-audio-fields"></div>
       </div>
 
       <div class="card">
@@ -545,9 +548,11 @@
       <div class="drive-state" id="drive-state" dir="auto">…</div>
       <div class="drive-coach" id="drive-coach" dir="ltr"></div>
       <div class="drive-you" id="drive-you" dir="ltr"></div>
+      <div id="adhkar-embed" class="adhkar-embed" hidden></div>
       <div class="drive-actions" id="adhkar-actions" hidden>
         <button class="btn drive-btn" id="adhkar-slower">🐢 أبطأ</button>
         <button class="btn drive-btn" id="adhkar-faster">🐇 أسرع</button>
+        <button class="btn drive-btn" id="adhkar-back" hidden>⏪ 15 ث</button>
         <button class="btn drive-btn" id="adhkar-pause">⏸ إيقاف</button>
         <button class="btn drive-btn" id="adhkar-next">⏭ التالي</button>
         <button class="btn drive-btn danger" id="adhkar-stop">⏹ إنهاء الأذكار</button>
