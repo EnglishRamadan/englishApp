@@ -9,7 +9,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.4.1';
+const VERSION = '2.4.2';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -924,6 +924,7 @@ function showTranscript(sess) {
 // ---------- call mode: hands-free loop (listen -> send -> speak -> listen) ----------
 let callMode = false;
 let callEmptyRounds = 0;
+let callMicFails = 0, micRecovering = false;
 
 function setCallState(text, listening = false) {
   const st = $('#call-state');
@@ -1311,7 +1312,7 @@ function startCall() {
     return;
   }
   keepAwake(true);
-  callMode = true; callEmptyRounds = 0; callPaused = false; lastSpeechAt = Date.now();
+  callMode = true; callEmptyRounds = 0; callMicFails = 0; micRecovering = false; callPaused = false; lastSpeechAt = Date.now();
   $('#call-bar').hidden = false;
   $('#btn-call').classList.add('active');
   $('#call-transcript').textContent = '';
@@ -1333,13 +1334,24 @@ async function endCall(reason) {
   if (!driveMode) keepAwake(false);
   setStatus(reason || '');
 }
-// Resume listening when the app comes back (after a phone call or switching apps).
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && callMode && !busy && !speech.isListening()) setTimeout(() => { if (callMode && !busy && !speech.isListening()) callListen(); }, 600);
-});
+// Resume listening when the app comes back (after an alarm, a phone call or switching apps).
+async function recoverCall({ force = false } = {}) {
+  if (!callMode) return;
+  const wasCut = await speech.recoverAudio({ force });
+  if (wasCut || force) { micRecovering = true; setCallState('🔄 برجّع المايك…'); }
+  setTimeout(() => { if (callMode && !busy && !speech.isListening()) callListen(); }, 700);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') recoverCall(); });
+window.addEventListener('pageshow', () => recoverCall());
+window.addEventListener('focus', () => recoverCall());
 
+let listenStarting = false;
 async function callListen() {
-  if (!callMode || busy || speech.isListening()) return;
+  if (!callMode || busy || speech.isListening() || listenStarting) return;
+  listenStarting = true;
+  try { await callListenInner(); } finally { listenStarting = false; }
+}
+async function callListenInner() {
   $('#call-transcript').textContent = '';
   setCallState('🎙️ بسمعك… اتكلم', true);
   let gotFinal = false;
@@ -1347,7 +1359,7 @@ async function callListen() {
   await speech.startListening({
     onPartial: (t) => { $('#call-transcript').textContent = t; $('#drive-you').textContent = t; },
     onFinal: async (t) => {
-      gotFinal = true; callEmptyRounds = 0; lastSpeechAt = Date.now();
+      gotFinal = true; callEmptyRounds = 0; callMicFails = 0; micRecovering = false; lastSpeechAt = Date.now();
       $('#call-transcript').textContent = t; $('#drive-you').textContent = t;
       if (await handleVoiceCommand(t)) return;
       if (callPaused) { setTimeout(() => callListen(), 300); return; }
@@ -1358,11 +1370,23 @@ async function callListen() {
     onState: (st, why) => {
       $('#btn-mic').classList.toggle('listening', st === 'listening');
       if (st === 'idle' && callMode && !gotFinal && !busy) {
+        // the mic was cut off (alarm, phone call, Siri): keep the call and bring the mic back
+        const denied = why === 'not_granted' || why === 'not-allowed' || why === 'service-not-allowed';
+        if (why === 'audio-capture' || why === 'mic-lost' || why === 'aborted' || (denied && (callMicFails < 2 || document.hidden))) {
+          callMicFails++; micRecovering = true;
+          if (callMicFails > 60) { endCall('⚠️ المايك مش راجع. اقفل الجلسة وابدأ تاني.'); setCallState('⚠️ المايك مش راجع. اقفل الجلسة وابدأ تاني.'); return; }
+          if (why !== 'mic-lost') speech.releaseMic();
+          setCallState(callMicFails > 2 ? '🔇 المايك اتقطع (منبه أو مكالمة؟)… برجّعه. اضغط هنا لو مرجعش' : '🔄 برجّع المايك…');
+          if (!document.hidden) setTimeout(() => { if (callMode && !busy && !speech.isListening()) callListen(); }, Math.min(4000, 600 * callMicFails));
+          return;
+        }
+        if (denied) { endCall('⚠️ الميكروفون مش متاح: ' + why); setCallState('⚠️ الميكروفون مش متاح (' + why + ')'); return; }
+        // the mic works again: don't count the time it was cut off as silence
+        if (micRecovering) { micRecovering = false; callMicFails = 0; lastSpeechAt = Date.now(); }
         // silence or a dropped recognizer: listen again after a short pause
         callEmptyRounds++;
         const idleMin = Number(store.settings.idleEndMin);
         if (idleMin > 0 && Date.now() - lastSpeechAt > idleMin * 60000 * (callPaused ? 3 : 1)) { autoEndForSilence(); return; }
-        if (why === 'not_granted' || why === 'not-allowed' || why === 'service-not-allowed' || why === 'audio-capture') { endCall('⚠️ الميكروفون مش متاح: ' + why); setCallState('⚠️ الميكروفون مش متاح (' + why + ')'); return; }
         const fatal = why === 'network' || why === 'language-not-supported';
         if (fatal && callEmptyRounds >= 3) { endCall(); setCallState('⚠️ خطأ متكرر من محرك الكلام: ' + why); $('#call-bar').hidden = false; return; }
         setCallState(callEmptyRounds >= 3 ? '🤫 مش سامعك… قرّب من الميكروفون (' + why + ')' : '… لحظة (' + why + ')');
@@ -2249,6 +2273,9 @@ function stopShorts() {
 // ---------- boot ----------
 async function boot() {
   bindChat(); bindSettings(); bindAdhkar();
+  // tap the status line (drive overlay or call bar) to bring the mic back by hand
+  $('#drive-state').onclick = () => { if (callMode && !busy) { speech.unlockAudio(); recoverCall({ force: true }); } };
+  $('#call-state').onclick = () => { if (callMode && !busy) { speech.unlockAudio(); recoverCall({ force: true }); } };
   speech.onWord(karaokeWord);
   const bumpFont = (d) => { const v = Math.max(22, Math.min(52, (store.settings.driveFont || 32) + d)); store.setSettings({ driveFont: v }); applyDriveFont(); };
   $('#drive-font-down').onclick = () => bumpFont(-4);
