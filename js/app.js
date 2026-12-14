@@ -1,4 +1,5 @@
-import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt, capsulesPrompt } from './prompts.js';
+import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt, capsulesPrompt, visualRules } from './prompts.js';
+import { renderVisual, makePhotoFinder } from './visuals.js';
 import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
 import { AIPM, aiUnitById, nextAiUnit } from './aipm.js';
 import { adhkarList, periodForNow, PERIOD_AR } from './adhkar.js';
@@ -9,7 +10,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.4.2';
+const VERSION = '2.5.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -630,7 +631,13 @@ function weeklyFocus() {
 }
 const FOCUS_EN = { 'verb-tense': 'verb tenses', 'subject-verb': 'subject-verb agreement', articles: 'articles (a, an, the)', prepositions: 'prepositions', 'word-order': 'word order', vocabulary: 'word choice', spelling: 'spelling', plural: 'singular and plural', questions: 'forming questions', pronouns: 'pronouns', 'missing-words': 'missing words', 'arabic-interference': 'literal translation from Arabic', naturalness: 'natural phrasing', pronunciation: 'pronunciation', other: 'general accuracy' };
 
+// coach prompt + the picture rules (not in tests or quizzes, where a picture could give answers away)
 function systemFor(sess) {
+  const base = baseSystemFor(sess);
+  const noPics = ['vocab', 'placement', 'assess', 'shadow'].includes(sess.mode) || sess.assessment;
+  return visualsOn() && !noPics ? base + visualRules({ track: sess.track === 'aipm' ? 'aipm' : 'english' }) : base;
+}
+function baseSystemFor(sess) {
   const s = store.settings;
   const spoken = callMode && effectiveCorrectionMode() === 'spoken';
   if (sess.mode === 'listen') return listeningSystemPrompt({ level: s.level, topic: sess.scenario.topic, learnerName: s.name });
@@ -688,6 +695,7 @@ function renderMessage(m) {
   const box = $('#messages');
   const wrap = el('div', { class: `msg ${m.role === 'user' ? 'me' : 'ai'}`, 'data-id': m.id });
   wrap.append(el('div', { class: 'bubble', text: m.text }));
+  if (m.role === 'assistant' && m.visual && visualsOn()) { const v = renderVisual(m.visual, { getPhoto: photoFor(), compact: true }); if (v) wrap.append(v); }
   if (m.role === 'assistant') {
     const tools = el('div', { class: 'bubble-tools' });
     if (speech.canSpeak()) tools.append(el('button', { title: 'اسمع', onclick: () => speech.speak(m.text) }, '🔊'));
@@ -755,6 +763,7 @@ async function sendToCoach(text, { hidden = false } = {}) {
     const vocab = Array.isArray(data?.vocab) ? data.vocab.filter(v => v && v.word).slice(0, 3) : [];
     if (correction) { userMsg.correction = correction; }
     const aiMsg = { id: uid(), role: 'assistant', text: reply, raw: data ? JSON.stringify(data) : raw, vocab };
+    if (data?.visual && visualsOn()) aiMsg.visual = data.visual;
     session.messages.push(aiMsg);
     if (vocab.length) store.addVocab(vocab);
     // vocabulary quiz: apply the coach's verdict to spaced repetition
@@ -767,7 +776,7 @@ async function sendToCoach(text, { hidden = false } = {}) {
     const finished = (gradedMode && data?.done === true && !hidden) || (session.plannedMin && Date.now() - session.startedAt >= session.plannedMin * 60000 && !hidden);
     store.updateSession(session.id, { messages: session.messages, quizResults: session.quizResults, placement: session.placement });
     typing.remove();
-    lastCoachText = reply; $('#drive-coach').textContent = reply;
+    lastCoachText = reply; $('#drive-coach').textContent = reply; showDriveVisual(aiMsg.visual);
     // re-render the user's bubble with its correction
     const old = $(`.msg[data-id="${userMsg.id}"]`); if (old) old.remove();
     renderMessage(userMsg);
@@ -971,11 +980,26 @@ function karaokeWord(spoken, index) {
   const w = k.words[cur];
   if (w && (w.offsetTop + w.offsetHeight > box.scrollTop + box.clientHeight - 8 || w.offsetTop < box.scrollTop)) box.scrollTo({ top: Math.max(0, w.offsetTop - box.clientHeight / 3), behavior: 'smooth' });
 }
+// ---- pictures next to what the coach says ----
+const visualsOn = () => store.settings.visuals !== false;
+let photoFinder = null;
+function photoFor() {
+  if (store.settings.visualPhotos === false) return null;
+  return (photoFinder = photoFinder || makePhotoFinder({ load: () => store.getExtra('photoCache') || {}, save: (c) => store.setExtra('photoCache', c) }));
+}
+function showDriveVisual(v) {
+  const box = $('#drive-visual'); if (!box) return;
+  box.innerHTML = '';
+  const node = v && visualsOn() && store.settings.driveVisuals !== false ? renderVisual(v, { getPhoto: photoFor() }) : null;
+  box.hidden = !node;
+  if (node) box.append(node);
+}
+function syncVisualToggle() { const b = $('#drive-pics'); if (b) { b.classList.toggle('off', store.settings.driveVisuals === false); b.hidden = !visualsOn(); } }
 function applyDriveFont() { $('#drive').style.setProperty('--drive-font', (store.settings.driveFont || 32) + 'px'); }
 
 function showDrive() {
   driveMode = true;
-  applyDriveFont();
+  applyDriveFont(); showDriveVisual(null); syncVisualToggle();
   $('#drive').hidden = false;
   $('#drive-title').textContent = session ? `${session.emoji} ${session.title}` : '';
   $('#drive-coach').textContent = ''; $('#drive-you').textContent = '';
@@ -1015,6 +1039,7 @@ async function startDrive(minutes) {
 // ---------- adhkar player (Arabic TTS in the driving overlay) ----------
 let adhkar = null; // { paused, skip, stop, rate }
 function setAdhkarUI(on) {
+  if (on) showDriveVisual(null);
   $('#adhkar-actions').hidden = !on; $('#drive-main-actions').hidden = on;
   $('#drive-coach').classList.toggle('ar', on); $('#drive-you').classList.toggle('ar', on);
   $('#drive-coach').dir = on ? 'rtl' : 'ltr'; $('#drive-you').dir = on ? 'rtl' : 'ltr';
@@ -1250,6 +1275,7 @@ async function handleVoiceCommand(raw) {
     try {
       const data = extractJSON(await ask({ system: explainWordPrompt(), messages: [{ role: 'user', content: word }] }));
       const txt = `${word}: ${data?.en || ''}` + (speech.usingCloud() && data?.ar ? ` بالعربي: ${data.ar}` : '');
+      showDriveVisual({ type: 'word', word, emoji: data?.emoji || '', ar: data?.ar || '', photo: data?.photo || '' });
       $('#drive-coach').textContent = txt; await say(txt);
     } catch (e) { await say('Sorry, I could not look that up.'); }
     resume(); return true;
@@ -1861,6 +1887,7 @@ function renderSettings() {
   $('#s-silence').value = String(s.silenceMs || 1100);
   $('#s-rate').value = s.ttsRate || 0.95; $('#s-rate-val').textContent = `×${Number(s.ttsRate || 0.95).toFixed(2)}`;
   $('#s-briefing').checked = s.briefing !== false;
+  $('#s-visuals').checked = s.visuals !== false; $('#s-visual-photos').checked = s.visualPhotos !== false;
   $('#s-adhkar-rate').value = s.adhkarRate || 1; $('#s-adhkar-rate-val').textContent = `×${Number(s.adhkarRate || 1).toFixed(2)}`;
   $('#s-adhkar-full').checked = !!s.adhkarFull;
   $('#s-adhkar-note').textContent = speech.canSpeakArabic() ? 'الصوت العربي متاح على الجهاز ده.' : '⚠️ مفيش صوت عربي في المتصفح ده. فعّل المحرك السحابي (OpenAI) من قسم الصوت عشان الأذكار تتقري.';
@@ -1907,6 +1934,8 @@ function bindSettings() {
   $('#s-silence').onchange = (e) => { store.setSettings({ silenceMs: Number(e.target.value) }); applyVoiceConfig(); };
   $('#s-rate').oninput = (e) => { store.setSettings({ ttsRate: Number(e.target.value) }); $('#s-rate-val').textContent = `×${Number(e.target.value).toFixed(2)}`; };
   $('#s-briefing').onchange = (e) => store.setSettings({ briefing: e.target.checked });
+  $('#s-visuals').onchange = (e) => store.setSettings({ visuals: e.target.checked });
+  $('#s-visual-photos').onchange = (e) => store.setSettings({ visualPhotos: e.target.checked });
   $('#s-adhkar-rate').oninput = (e) => { store.setSettings({ adhkarRate: Number(e.target.value) }); $('#s-adhkar-rate-val').textContent = `×${Number(e.target.value).toFixed(2)}`; };
   $('#s-adhkar-full').onchange = (e) => store.setSettings({ adhkarFull: e.target.checked });
   $('#s-yt-key').oninput = (e) => store.setSettings({ ytKey: e.target.value.trim() });
@@ -2280,6 +2309,7 @@ async function boot() {
   const bumpFont = (d) => { const v = Math.max(22, Math.min(52, (store.settings.driveFont || 32) + d)); store.setSettings({ driveFont: v }); applyDriveFont(); };
   $('#drive-font-down').onclick = () => bumpFont(-4);
   $('#drive-font-up').onclick = () => bumpFont(4);
+  $('#drive-pics').onclick = () => { const on = store.settings.driveVisuals === false; store.setSettings({ driveVisuals: on }); syncVisualToggle(); if (!on) showDriveVisual(null); else { const last = session?.messages.filter(m => m.role === 'assistant').slice(-1)[0]; showDriveVisual(last?.visual); } toast(on ? '🖼️ الرسومات ظاهرة' : 'الرسومات مخفية', 1200); };
   showView('home');
   // service worker (ignored inside sandboxed viewers)
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {

@@ -270,7 +270,21 @@ Reply ONLY with JSON: {"sentences": ["...", "...", "...", "...", "...", "...", "
 }
 
 export function explainWordPrompt() {
-  return `An Arabic-speaking English learner asks what a word or phrase means. Reply ONLY with JSON: {"en": "<one short, simple English explanation with a tiny example>", "ar": "<the meaning in Arabic, a few words>"}`;
+  return `An Arabic-speaking English learner asks what a word or phrase means. Reply ONLY with JSON: {"en": "<one short, simple English explanation with a tiny example>", "ar": "<the meaning in Arabic, a few words>", "emoji": "<1-2 emoji that picture the meaning>", "photo": "<1-3 English words to search a real photo of it if it is a concrete, visible thing; otherwise empty>"}`;
+}
+
+// Added to the coach prompts when pictures are on: one glanceable drawing per reply.
+export function visualRules({ track = 'english' } = {}) {
+  return `
+
+VISUAL: the learner sees ONE big picture next to your reply (often at a glance, e.g. while driving), to understand and remember it. Add a "visual" key to the JSON object that illustrates the MAIN idea of THIS reply: the concept you teach, the new word, the grammar point you corrected, or the situation. Choose ONE type:
+- {"type": "scene", "emoji": "<2-4 emoji that draw the situation>", "caption": "<2-6 English words>"}
+- {"type": "word", "word": "<the key word or phrase>", "emoji": "<1-2 emoji>", "ar": "<its Arabic meaning>", "photo": "<1-3 English words to find a real photo, ONLY for a concrete visible thing (latte, boarding pass, invoice); else empty>"}
+- {"type": "flow", "title": "<2-5 words>", "steps": [{"emoji": "..", "label": "<1-3 words>"}, ...2-5 steps]}  (a process, cause and effect)
+- {"type": "compare", "title": "<2-5 words>", "left": {"emoji": "..", "label": "<1-3 words>", "points": ["<1-4 words>", ...up to 3]}, "right": {same shape}}  (A vs B, wrong vs right, before vs after)
+- {"type": "timeline", "title": "<tense name or sequence>", "marks": [{"at": <0-100, where 50 is now>, "label": "<1-3 words>", "emoji": ".."}], "span": {"from": <0-100>, "to": <0-100>, "label": "<1-3 words>"} or null}  (verb tenses: e.g. present perfect = span from 20 to 50; past events, plans)
+- {"type": "list", "title": "<2-5 words>", "items": [{"emoji": "..", "label": "<1-4 words>"}, ...2-4 items]}  (key points, options, steps to remember)
+${track === 'aipm' ? 'Prefer flow, compare and list to make the AI product concept concrete (e.g. data → model → prediction; rules vs machine learning).' : 'Prefer timeline when you correct a verb tense, word for a new useful word, compare for a wrong vs right phrase, scene for the situation.'} All labels in short English. Never put the answer to a question you are asking inside the visual. Use "visual": null only for a pure greeting or goodbye.`;
 }
 
 // ---------- AI Product Management track ----------
