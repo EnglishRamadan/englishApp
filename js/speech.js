@@ -248,49 +248,33 @@ export function unlockAudio() {
   } catch {}
 }
 
-// An alarm, a phone call or Siri interrupts the iPhone's audio: the mic track is left
-// muted or ended and the AudioContext goes to "interrupted". Both must be rebuilt.
-let micStale = false;
-const micDead = (s) => !s || !s.getAudioTracks().some(t => t.readyState === 'live' && !t.muted && t.enabled);
 async function getMic() {
-  if (!micStale && !micDead(micStream)) return micStream;
-  releaseMic();
+  if (micStream && micStream.getTracks().some(t => t.readyState === 'live')) return micStream;
   micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  micStale = false;
-  micStream.getAudioTracks().forEach(t => { t.addEventListener('ended', () => { micStale = true; }); });
   return micStream;
+}
+// Restart button: tear down every piece of audio (recognizer, recorder, mic, playback,
+// AudioContext) without transcribing anything, then re-arm playback. Must run inside a tap.
+export function hardReset() {
+  emitWord(null);
+  try { speechSynthesis.cancel(); } catch {}
+  if (artifactDictation) { try { artifactDictation.stop(); } catch {} }
+  if (artifactTTS) { try { artifactTTS.stop(); } catch {} }
+  if (rec) { const r = rec; r.__ended = true; rec = null; try { r.abort(); } catch {} }
+  listening = false;
+  if (recorder) { recorder.__aborted = true; if (recorder.state !== 'inactive') { try { recorder.stop(); } catch {} } recorder = null; }
+  if (vadTimer) { clearInterval(vadTimer); vadTimer = null; }
+  cloudListening = false;
+  releaseMic();
+  try { if (audioEl) { const end = audioEl.onended; audioEl.onpause = null; audioEl.pause(); end?.(); audioEl.onended = audioEl.onerror = null; audioEl.removeAttribute('src'); audioEl.load(); } } catch {} // let a pending speak() resolve now
+  audioEl = null;
+  try { audioCtx?.close(); } catch {}
+  audioCtx = null;
+  unlockAudio(); // fresh audio element + AudioContext, created inside the user's tap
 }
 export function releaseMic() {
   try { micStream?.getTracks().forEach(t => t.stop()); } catch {}
-  micStream = null; micStale = false;
-}
-const wait = (ms) => new Promise(r => setTimeout(r, ms));
-async function ensureAudioCtx() {
-  const AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC) return null;
-  if (audioCtx?.state === 'closed') audioCtx = null;
-  if (!audioCtx) audioCtx = new AC();
-  if (audioCtx.state !== 'running') { // 'suspended', or Safari's 'interrupted'
-    try { await Promise.race([audioCtx.resume(), wait(400)]); } catch {}
-    if (audioCtx.state !== 'running') {
-      try { audioCtx.close(); } catch {}
-      audioCtx = new AC();
-      try { await Promise.race([audioCtx.resume(), wait(400)]); } catch {}
-    }
-  }
-  return audioCtx;
-}
-// Called when the app comes back to the foreground or the user taps to retry.
-// Returns true when the mic had been cut off.
-export async function recoverAudio({ force = false } = {}) {
-  const dead = !!micStream && micDead(micStream);
-  if (force || dead) {
-    micStale = true;
-    if (recorder && recorder.state !== 'inactive') { recorder.__dead = true; recorder.__stop?.(false); }
-    if (rec) { try { rec.abort(); } catch {} }
-  }
-  try { await ensureAudioCtx(); } catch {}
-  return dead;
+  micStream = null;
 }
 
 function pickMime() {
@@ -328,7 +312,9 @@ async function cloudStartListening({ onPartial, onFinal, onState, onError }) {
   // --- voice activity detection ---
   let analyser = null, src = null, data = null;
   try {
-    await ensureAudioCtx();
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC && !audioCtx) audioCtx = new AC();
+    if (audioCtx?.state === 'suspended') await audioCtx.resume().catch(() => {});
     if (audioCtx) {
       src = audioCtx.createMediaStreamSource(stream);
       analyser = audioCtx.createAnalyser();
@@ -338,14 +324,14 @@ async function cloudStartListening({ onPartial, onFinal, onState, onError }) {
     }
   } catch {}
   const startedAt = Date.now();
-  let speechStarted = 0, lastVoice = 0, noise = 0.004, manualStop = false, zeroSince = 0;
+  let speechStarted = 0, lastVoice = 0, noise = 0.004, manualStop = false;
   const SILENCE_MS = Math.max(500, Number(vad.silenceMs) || 1100), NO_SPEECH_MS = 8000, MAX_MS = 30000;
 
   const finish = async () => {
     clearInterval(vadTimer); vadTimer = null;
     try { src?.disconnect(); } catch {}
     cloudListening = false;
-    if (rec.__dead) { releaseMic(); onState?.('idle', 'mic-lost'); return; }
+    if (rec.__aborted) return; // hard reset: drop the recording silently
     const dur = Date.now() - startedAt;
     const blob = new Blob(chunks, { type: rec.mimeType || mime || 'audio/webm' });
     const hadSpeech = speechStarted > 0 || (manualStop && dur > 600);
@@ -362,7 +348,7 @@ async function cloudStartListening({ onPartial, onFinal, onState, onError }) {
     }
   };
   rec.onstop = finish;
-  rec.onerror = () => { rec.__dead = true; rec.__stop?.(false); };
+  rec.onerror = (ev) => { onError?.('خطأ في التسجيل: ' + (ev?.error?.message || ev?.error || 'unknown')); };
 
   rec.start(250);
   cloudListening = true;
@@ -375,12 +361,9 @@ async function cloudStartListening({ onPartial, onFinal, onState, onError }) {
       if (now - startedAt > 6000) { speechStarted = startedAt; rec.__stop(false); }
       return;
     }
-    // a live mic always has some noise: pure zeros or a muted/ended track means it was cut off
-    if (micDead(stream)) { rec.__dead = true; rec.__stop(false); return; }
     analyser.getFloatTimeDomainData(data);
     let sum = 0; for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
     const rms = Math.sqrt(sum / data.length);
-    if (rms === 0 && !speechStarted) { zeroSince = zeroSince || now; if (now - zeroSince > 2500) { rec.__dead = true; rec.__stop(false); return; } } else zeroSince = 0;
     if (!speechStarted) noise = noise * 0.95 + rms * 0.05; // adapt to room noise before speech
     const threshold = vadThreshold(noise);
     if (rms > threshold) {
@@ -449,9 +432,7 @@ async function cloudSpeak(text, { rate = 1, onState, bargeIn = false , lang = 'e
       const end = () => { if (done) return; done = true; clearTimeout(guard); stopWatch?.(); stopTrack?.(); emitWord(null); URL.revokeObjectURL(url); resolve(); };
       emitWord(text, 0);
       stopTrack = trackWords(text, rate, () => (audioEl.duration > 0 && isFinite(audioEl.duration) ? audioEl.currentTime / audioEl.duration : null));
-      audioEl.onended = end; audioEl.onerror = end;
-      // iOS pauses playback for an alarm and never resumes it: move on
-      audioEl.onpause = () => { if (audioEl.ended || audioEl.currentTime === 0) end(); else setTimeout(() => { if (audioEl.paused) end(); }, 1500); };
+      audioEl.onended = end; audioEl.onerror = end; audioEl.onpause = () => { if (audioEl.ended || audioEl.currentTime === 0) end(); };
       audioEl.src = url;
       audioEl.play().catch(end);
       if (bargeIn) stopWatch = watchForBargeIn(() => { interrupted = true; try { audioEl.pause(); } catch {} end(); });

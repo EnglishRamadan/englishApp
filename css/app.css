@@ -316,6 +316,8 @@ textarea.input { resize: none; max-height: 120px; }
 .drive-you.ar { direction: rtl; text-align: center; }
 #adhkar-actions { flex-wrap: wrap; }
 #adhkar-actions .drive-btn { flex: 1 1 45%; }
+#drive-main-actions { grid-template-columns: 1fr 1fr 1fr; }
+#drive-main-actions .drive-btn { font-size: 18px; padding: 22px 6px; }
 #adhkar-actions .drive-btn.danger { flex-basis: 100%; }
 /* feed */
 .feed-view { display: flex; flex-direction: column; flex: none; height: 100vh; height: 100dvh; max-height: 100dvh; overflow: hidden; padding-bottom: calc(64px + var(--sab)); }
