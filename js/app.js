@@ -1,6 +1,6 @@
 import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt, capsulesPrompt, visualRules, drillItemsPrompt, drillJudgePrompt } from './prompts.js';
 import { renderVisual, makePhotoFinder } from './visuals.js';
-import { NEWS_DEFAULT_TOPICS, NEWS_DEFAULT_TOPICS_AR, NEWS_DEFAULT_FEEDS_AR, NEWS_FEED_SUGGESTIONS_AR, NEWS_DEFAULT_ACCOUNTS, NEWS_SOURCES, parseTopics, parseFeeds, loadNews, dedupe, rankNews, timeAgo, bskyFindAccounts, isArabic, newsWords } from './news.js';
+import { NEWS_DEFAULT_TOPICS, NEWS_DEFAULT_TOPICS_AR, NEWS_DEFAULT_FEEDS_AR, NEWS_FEED_SUGGESTIONS_AR, NEWS_DEFAULT_ACCOUNTS, NEWS_SOURCES, parseTopics, parseFeeds, loadNews, dedupe, rankNews, timeAgo, bskyFindAccounts, isArabic, newsWords, NEWS_SECTIONS, findCity, getWeather, weatherInfo } from './news.js';
 import { SB_UNITS, SB_STAGES, SB_PASS, sbUnitById, nextSbUnit, sbScenario } from './sentences.js';
 import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
 import { AIPM, aiUnitById, nextAiUnit } from './aipm.js';
@@ -12,7 +12,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.8.0';
+const VERSION = '2.9.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -2381,6 +2381,12 @@ function newsTopicListAr() { return newsLang() === 'en' ? [] : parseTopics(store
 // the default accounts post in English, so they are skipped while the page is Arabic only
 function newsAccounts() { const a = store.getExtra('newsAccounts'); return Array.isArray(a) ? a : newsLang() === 'ar' ? [] : NEWS_DEFAULT_ACCOUNTS; }
 function newsFeedList() { return [...new Set([...parseFeeds(store.settings.newsFeeds), ...(newsLang() === 'en' ? [] : parseFeeds(store.settings.newsFeedsAr ?? NEWS_DEFAULT_FEEDS_AR))])]; }
+function newsSectionKeys() { const v = store.settings.newsSections; return (Array.isArray(v) ? v : Object.keys(NEWS_SECTIONS)).filter(k => NEWS_SECTIONS[k]); }
+// sections resolved for the current language: [{ label, queries: [{ q, lang }], feeds }]
+function newsSectionList() {
+  const langs = newsLang() === 'both' ? ['ar', 'en'] : [newsLang()];
+  return newsSectionKeys().map(k => ({ label: NEWS_SECTIONS[k].label, queries: langs.flatMap(l => NEWS_SECTIONS[k][l].queries.map(q => ({ q, lang: l }))), feeds: langs.flatMap(l => NEWS_SECTIONS[k][l].feeds) }));
+}
 const newsLangOk = (x) => newsLang() === 'both' || (x.lang || 'en') === newsLang();
 // What you liked most becomes an extra search, so the page drifts toward your taste.
 function newsExtraQueries(topics, arabic = false) {
@@ -2388,7 +2394,7 @@ function newsExtraQueries(topics, arabic = false) {
   const used = new Set(newsWords(topics.join(' ')));
   return Object.entries(newsPrefs().keywords).filter(([w, s]) => s >= 6 && !used.has(w) && isArabic(w) === arabic).sort((a, b) => b[1] - a[1]).slice(0, 2).map(x => x[0]);
 }
-function newsKey() { return JSON.stringify([newsLang(), newsTopicList(), newsTopicListAr(), newsAccounts().map(a => a.handle), newsFeedList()]); }
+function newsKey() { return JSON.stringify([newsLang(), newsTopicList(), newsTopicListAr(), newsAccounts().map(a => a.handle), newsFeedList(), newsSectionKeys()]); }
 
 function renderNews() {
   const topics = [...newsTopicListAr(), ...newsTopicList()];
@@ -2396,8 +2402,9 @@ function renderNews() {
   lb.onclick = () => { const order = ['ar', 'both', 'en']; const next = order[(order.indexOf(newsLang()) + 1) % 3]; store.setSettings({ newsLang: next }); news.tab = 'foryou'; news.shown = 0; toast('لغة الأخبار: ' + NEWS_LANGS[next], 1500); renderNews(); };
   const tabs = $('#news-tabs'); tabs.innerHTML = '';
   const tab = (id, label) => tabs.append(el('button', { class: 'chip' + (news.tab === id ? ' active' : ''), onclick: () => { news.tab = id; news.shown = 0; renderNews(); window.scrollTo(0, 0); } }, label));
-  if (news.tab.startsWith('t:') && !topics.includes(news.tab.slice(2))) news.tab = 'foryou';
-  tab('foryou', '✨ ليك'); tab('following', '👥 بتابعهم'); topics.forEach(t => tab('t:' + t, t)); tab('saved', '🔖 المحفوظ');
+  const secs = newsSectionKeys().map(k => NEWS_SECTIONS[k].label);
+  if (news.tab.startsWith('t:') && ![...topics, ...secs].includes(news.tab.slice(2))) news.tab = 'foryou';
+  tab('foryou', '✨ ليك'); tab('weather', '🌤️ الجو'); secs.forEach(t => tab('t:' + t, t)); tab('following', '👥 بتابعهم'); topics.forEach(t => tab('t:' + t, t)); tab('saved', '🔖 المحفوظ');
   $('#news-refresh').onclick = () => newsLoad();
   $('#news-settings').onclick = () => newsInterests();
   const key = newsKey();
@@ -2417,7 +2424,7 @@ async function newsLoad(more = false) {
   if (!more) { news.extra = newsExtraQueries(topics); news.extraAr = newsExtraQueries(topicsAr, true); }
   newsStatus(more ? '' : '⏳ بجيب آخر الأخبار…');
   try {
-    const r = await loadNews({ topics, topicsAr: [...topicsAr, ...(news.extraAr || [])], accounts: newsAccounts(), feeds: newsFeedList(), extra: news.extra, cursors: more ? news.cursors : null });
+    const r = await loadNews({ topics, topicsAr: [...topicsAr, ...(news.extraAr || [])], accounts: newsAccounts(), feeds: newsFeedList(), extra: news.extra, sections: newsSectionList(), cursors: more ? news.cursors : null });
     if (key !== newsKey()) return; // interests changed while loading
     const p = newsPrefs(); const hidden = new Set(p.hidden), muted = new Set(p.muted);
     if (!more && !r.posts.length && news.posts.length) { news.errors = r.errors; newsStatus('⚠️ مفيش اتصال بالمصادر دلوقتي — دي آخر نسخة محفوظة.'); return; }
@@ -2441,8 +2448,11 @@ function newsVisible() {
   return all;
 }
 function newsDraw() {
-  const box = $('#news-list'); const list = newsVisible();
+  const box = $('#news-list');
   box.innerHTML = '';
+  if (news.tab === 'weather') { $('#news-status').hidden = true; drawWeather(box); return; }
+  const list = newsVisible();
+  if (news.tab === 'foryou') box.append(weatherStrip());
   if (!list.length) {
     if (news.loading) for (let i = 0; i < 4; i++) box.append(el('div', { class: 'news-post skeleton' }, [el('div', { class: 'news-av' }), el('div', { class: 'grow' }, [el('i'), el('i'), el('i')])]));
     else box.append(el('div', { class: 'empty', text: news.tab === 'saved' ? 'لسه محفظتش حاجة. دوس 🔖 على أي خبر.' : news.tab === 'following' ? 'مفيش بوستات من الحسابات اللي بتابعها. ضيف حسابات من ⚙️' : 'مفيش أخبار هنا دلوقتي.' }));
@@ -2518,6 +2528,78 @@ function newsHide(x, node) {
   };
   modal({ title: 'مش مهتم', body: 'تحب تخفي الخبر ده بس، ولا تكتم المصدر كله؟', actions: [{ label: 'إلغاء' }, { label: `اكتم ${x.author}`.slice(0, 28), danger: true, onClick: () => hide(true) }, { label: 'اخفي الخبر', primary: true, onClick: () => hide(false) }] });
 }
+// ---- weather: a strip on top of "for you" + its own tab ----
+const wx = { key: '', data: null, loading: false, error: '' };
+function wxPlace() { const p = store.getExtra('newsWeather'); return p && typeof p.lat === 'number' ? p : null; }
+// keep wx in step with the chosen place: cached reading first, then a fresh one when it is older than 30 minutes
+function wxSync() {
+  const p = wxPlace(); if (!p) return;
+  const key = `${p.lat},${p.lon}`;
+  if (wx.key !== key) { const c = store.getExtra('newsWeatherCache'); wx.key = key; wx.data = c?.key === key ? c.data : null; wx.error = ''; }
+  if (!wx.loading && !wx.error && (!wx.data || Date.now() - wx.data.at > 30 * 60000)) wxLoad();
+}
+async function wxLoad() {
+  const p = wxPlace(); if (!p || wx.loading) return;
+  const key = `${p.lat},${p.lon}`;
+  wx.loading = true; wx.error = '';
+  try { const d = await getWeather(p.lat, p.lon); if (wx.key === key) { wx.data = d; store.setExtra('newsWeatherCache', { key, data: d }); } }
+  catch (e) { wx.error = /429|limit/i.test(String(e.message)) ? 'خدمة الطقس مشغولة دلوقتي، جرّب كمان شوية.' : errText(e); }
+  finally { wx.loading = false; if (currentView === 'news' && (news.tab === 'weather' || news.tab === 'foryou')) newsDraw(); }
+}
+function weatherStrip() {
+  const p = wxPlace();
+  const go = () => { news.tab = 'weather'; renderNews(); window.scrollTo(0, 0); };
+  if (!p) return el('div', { class: 'wx-strip', onclick: go }, [el('span', { text: '🌤️' }), el('span', { class: 'grow', text: 'اختار مدينتك عشان تشوف حالة الجو' }), el('span', { text: '←' })]);
+  wxSync();
+  if (!wx.data) return el('div', { class: 'wx-strip', onclick: go }, [el('span', { text: '🌤️' }), el('span', { class: 'grow', text: wx.error || `${p.name}: بجيب حالة الجو…` })]);
+  const n = wx.data.now, i = weatherInfo(n.code, n.day), t = wx.data.days[0] || {};
+  return el('div', { class: 'wx-strip', onclick: go }, [el('span', { class: 'ic', text: i.icon }), el('b', { text: `${n.temp}°` }), el('span', { class: 'grow', text: `${p.name} · ${i.ar}` }), el('span', { class: 'muted', dir: 'ltr', text: t.max != null ? `${t.max}° / ${t.min}°` : '' }), el('span', { text: '←' })]);
+}
+function wxHour(t) { const h = Number(String(t).slice(11, 13)); return `${h % 12 || 12} ${h < 12 ? 'ص' : 'م'}`; }
+function wxDay(d, i) { return i === 0 ? 'النهارده' : i === 1 ? 'بكرة' : new Date(d + 'T12:00:00').toLocaleDateString('ar-EG', { weekday: 'long' }); }
+function drawWeather(box) {
+  const p = wxPlace();
+  if (!p) { box.append(el('div', { class: 'wx-wrap' }, [el('div', { class: 'card' }, [el('div', { class: 'eyebrow', text: '🌤️ حالة الجو' }), el('p', { text: 'اختار مدينتك مرة واحدة، وهتلاقي حالة الجو هنا وفوق أخبارك.' }), wxPicker()])])); return; }
+  wxSync();
+  const wrap = el('div', { class: 'wx-wrap' }); box.append(wrap);
+  const head = el('div', { class: 'row between', style: 'align-items:center' }, [el('b', { style: 'font-size:18px', text: '📍 ' + p.name }), el('div', { class: 'row gap' }, [el('button', { class: 'btn small', onclick: () => { wxLoad(); newsDraw(); } }, '🔄'), el('button', { class: 'btn small', onclick: () => modal({ title: 'غيّر المدينة', body: wxPicker(true), actions: [{ label: 'إلغاء' }] }) }, 'غيّر المدينة')])]);
+  if (!wx.data) { wrap.append(el('div', { class: 'card' }, [head, el('p', { class: 'muted', text: wx.error ? '⚠️ ' + wx.error : '⏳ بجيب حالة الجو…' })])); return; }
+  const n = wx.data.now, i = weatherInfo(n.code, n.day), today = wx.data.days[0] || {};
+  wrap.append(el('div', { class: 'card wx-now' }, [head,
+    el('div', { class: 'wx-big' }, [el('span', { class: 'ic', text: i.icon }), el('span', { class: 't', dir: 'ltr', text: `${n.temp}°` }), el('div', { class: 'grow' }, [el('b', { text: i.ar }), el('div', { class: 'muted small', dir: 'ltr', style: 'text-align:right', text: i.en })])]),
+    el('div', { class: 'wx-facts' }, [wxFact('الإحساس', `${n.feels}°`), wxFact('العظمى / الصغرى', today.max != null ? `${today.max}° / ${today.min}°` : '—'), wxFact('الرطوبة', `${n.humidity}%`), wxFact('الرياح', `${n.wind} كم/س`), wxFact('احتمال المطر', today.rain != null ? `${today.rain}%` : '—')]),
+    wx.error ? el('p', { class: 'muted small', text: '⚠️ ' + wx.error + ' (دي آخر قراءة محفوظة)' }) : null,
+    el('button', { class: 'btn primary', style: 'margin-top:10px', onclick: () => startSession(weatherScenario(p, wx.data)) }, '💬 اتكلم عن الجو بالإنجليزي'),
+  ]));
+  wrap.append(el('div', { class: 'card' }, [el('div', { class: 'eyebrow', text: 'الساعات الجاية' }), el('div', { class: 'wx-hours', dir: 'rtl' }, wx.data.hours.filter((_, k) => k % 2 === 0).slice(0, 12).map(h => el('div', { class: 'wx-hour' }, [el('small', { text: wxHour(h.time) }), el('span', { class: 'ic', text: weatherInfo(h.code, (() => { const x = Number(String(h.time).slice(11, 13)); return x >= 6 && x < 18; })()).icon }), el('b', { dir: 'ltr', text: `${h.temp}°` }), el('small', { class: 'muted', text: h.rain ? `💧${h.rain}%` : ' ' })])))]));
+  wrap.append(el('div', { class: 'card' }, [el('div', { class: 'eyebrow', text: 'الأيام الجاية' }), ...wx.data.days.map((d, k) => { const w = weatherInfo(d.code); return el('div', { class: 'wx-day' }, [el('span', { class: 'd', text: wxDay(d.date, k) }), el('span', { class: 'ic', text: w.icon }), el('span', { class: 'grow muted small', text: w.ar + (d.rain ? ` · 💧${d.rain}%` : '') }), el('b', { dir: 'ltr', text: `${d.max}° / ${d.min}°` })]); })]));
+  wrap.append(el('p', { class: 'muted small center', text: 'البيانات من Open-Meteo · بتتحدث كل نص ساعة' }));
+}
+const wxFact = (k, v) => el('div', {}, [el('small', { class: 'muted', text: k }), el('b', { dir: 'ltr', text: v })]);
+function wxPicker(inModal = false) {
+  const q = el('input', { class: 'input grow', placeholder: 'اسم المدينة: القاهرة، الرياض، Dubai…' });
+  const out = el('div', { class: 'news-results' });
+  const pick = (c) => { store.setExtra('newsWeather', { name: c.name, lat: Math.round(c.lat * 100) / 100, lon: Math.round(c.lon * 100) / 100 }); wx.key = ''; if (inModal) $('#modal').hidden = true; newsDraw(); };
+  const find = async () => {
+    const term = q.value.trim(); if (!term) return; out.textContent = '⏳';
+    try { const found = await findCity(term); out.innerHTML = ''; if (!found.length) out.textContent = 'مفيش مدينة بالاسم ده.'; found.forEach(c => out.append(el('button', { class: 'btn', style: 'text-align:start', onclick: () => pick(c) }, `${c.name}${c.where ? ' — ' + c.where : ''}`))); }
+    catch (e) { out.textContent = '⚠️ ' + errText(e); }
+  };
+  q.addEventListener('keydown', (e) => { if (e.key === 'Enter') find(); });
+  const here = el('button', { class: 'btn', onclick: () => {
+    if (!navigator.geolocation) { toast('المتصفح ده مش بيدعم تحديد الموقع'); return; }
+    here.textContent = '⏳ بحدد موقعك…';
+    navigator.geolocation.getCurrentPosition((pos) => pick({ name: 'موقعي', lat: pos.coords.latitude, lon: pos.coords.longitude }), () => { here.textContent = '📍 استخدم موقعي'; toast('مقدرتش أوصل للموقع. اكتب اسم المدينة.', 3000); }, { timeout: 10000, maximumAge: 600000 });
+  } }, '📍 استخدم موقعي');
+  return el('div', { class: 'news-form' }, [el('div', { class: 'row gap' }, [q, el('button', { class: 'btn', onclick: find }, '🔍')]), out, here]);
+}
+function weatherScenario(p, d) {
+  const n = d.now, i = weatherInfo(n.code, n.day), t = d.days[0] || {}, m = d.days[1];
+  const facts = `now ${n.temp}°C (feels like ${n.feels}°C), ${i.en.toLowerCase()}, humidity ${n.humidity}%, wind ${n.wind} km/h; today's high ${t.max}°C and low ${t.min}°C, chance of rain ${t.rain ?? 0}%` + (m ? `; tomorrow: ${weatherInfo(m.code).en.toLowerCase()}, ${m.max}°C / ${m.min}°C` : '');
+  return { id: 'weather', emoji: '🌤️', title: 'Small talk: the weather today', ar: 'دردشة عن الجو', level: store.settings.level, kind: 'news',
+    role: 'a friendly colleague making small talk before a meeting', learnerRole: 'yourself',
+    description: `Small talk about the weather and plans for the day. REAL WEATHER where the learner is: ${facts}. Open with a natural remark about today's weather, ask what it is like outside, what they will wear or do, and about tomorrow. Teach natural weather phrases when they fit (for example "it's boiling", "a bit chilly", "it looks like rain", "it's pouring").` };
+}
 function newsScenario(x) {
   const short = normSpace(x.link?.title || x.text).slice(0, 60);
   const post = normSpace(`${x.text}${x.link?.title && x.link.title !== x.text ? ' — ' + x.link.title : ''}${x.link?.desc ? ' — ' + x.link.desc : ''}`).slice(0, 900);
@@ -2559,6 +2641,10 @@ function newsInterests() {
   const langBox = el('div', { class: 'chips', style: 'margin:0;padding:0' });
   const drawLang = () => { langBox.innerHTML = ''; Object.entries(NEWS_LANGS).forEach(([k, v]) => langBox.append(el('button', { class: 'chip' + (lang === k ? ' active' : ''), onclick: () => { lang = k; drawLang(); } }, v))); };
   drawLang();
+  let secs = newsSectionKeys();
+  const secBox = el('div', { class: 'chips', style: 'margin:0;padding:0' });
+  const drawSecs = () => { secBox.innerHTML = ''; Object.entries(NEWS_SECTIONS).forEach(([k, v]) => secBox.append(el('button', { class: 'chip' + (secs.includes(k) ? ' active' : ''), onclick: () => { secs = secs.includes(k) ? secs.filter(z => z !== k) : [...secs, k]; drawSecs(); } }, v.label))); };
+  drawSecs();
   const topicsAr = el('input', { class: 'input', dir: 'rtl', value: store.settings.newsTopicsAr ?? NEWS_DEFAULT_TOPICS_AR, placeholder: NEWS_DEFAULT_TOPICS_AR });
   const feedsAr = el('textarea', { class: 'input', dir: 'ltr', rows: '3', placeholder: 'https://aitnews.com/feed/' }); feedsAr.value = store.settings.newsFeedsAr ?? NEWS_DEFAULT_FEEDS_AR;
   const topics = el('input', { class: 'input', dir: 'ltr', value: store.settings.newsTopics ?? NEWS_DEFAULT_TOPICS, placeholder: NEWS_DEFAULT_TOPICS });
@@ -2580,6 +2666,7 @@ function newsInterests() {
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter') find(); });
   const body = el('div', { class: 'news-form' }, [
     el('label', { class: 'eyebrow', text: 'لغة الأخبار' }), langBox,
+    el('label', { class: 'eyebrow', text: 'أقسام جاهزة' }), secBox,
     el('label', { class: 'eyebrow', text: 'مواضيعك بالعربي (بينهم فاصلة)' }), topicsAr,
     el('label', { class: 'eyebrow', text: '📡 مواقع عربية بتابعها (رابط RSS في كل سطر)' }), feedsAr,
     el('div', { class: 'news-accounts' }, [el('span', { class: 'muted small', text: 'ضيف بضغطة:' }), ...NEWS_FEED_SUGGESTIONS_AR.map(f => el('button', { class: 'chip', onclick: (e) => { if (!feedsAr.value.includes(f.url)) feedsAr.value = (feedsAr.value.trim() + '\n' + f.url).trim(); e.target.classList.add('active'); } }, '+ ' + f.name))]),
@@ -2587,12 +2674,12 @@ function newsInterests() {
     el('label', { class: 'eyebrow', text: '👥 حسابات بتابعها (على Bluesky)' }), accBox,
     el('div', { class: 'row gap' }, [q, el('button', { class: 'btn', onclick: find }, '🔍')]), results,
     el('label', { class: 'eyebrow', text: '📡 روابط RSS لمواقع تانية (اختياري، رابط في كل سطر)' }), feeds,
-    el('p', { class: 'muted small', text: 'المصادر: بحث الأخبار العربية بالموضوع، مواقع RSS، Bluesky (شبه تويتر ومفتوح)، Hacker News، و DEV. تويتر (X) وفيسبوك مش مدعومين: X بياخد فلوس على القراءة ومحتاج سيرفر، وفيسبوك مالوش طريقة رسمية لقراءة الفيد.' }),
+    el('p', { class: 'muted small', text: 'عايز فريق معيّن؟ اكتب اسمه في المواضيع (مثلاً: الأهلي، ليفربول). المصادر: بحث الأخبار العربية بالموضوع، مواقع RSS، Bluesky (شبه تويتر ومفتوح)، Hacker News، و DEV. تويتر (X) وفيسبوك مش مدعومين: X بياخد فلوس على القراءة ومحتاج سيرفر، وفيسبوك مالوش طريقة رسمية لقراءة الفيد.' }),
   ]);
   modal({ title: '⚙️ اهتماماتي', body, actions: [
     { label: 'مسح التفضيلات', danger: true, onClick: () => { const p = newsPrefs(); store.setExtra('newsPrefs', { saved: p.saved }); toast('اتمسح اللي الصفحة اتعلمته (المحفوظ فضل)'); newsLoad(); } },
     { label: 'إلغاء' },
-    { label: 'حفظ وتحديث', primary: true, onClick: () => { store.setSettings({ newsLang: lang, newsTopics: topics.value, newsFeeds: feeds.value, newsTopicsAr: topicsAr.value, newsFeedsAr: feedsAr.value }); if (JSON.stringify(accounts) !== accounts0) store.setExtra('newsAccounts', accounts); news.tab = 'foryou'; renderNews(); } },
+    { label: 'حفظ وتحديث', primary: true, onClick: () => { store.setSettings({ newsLang: lang, newsSections: secs, newsTopics: topics.value, newsFeeds: feeds.value, newsTopicsAr: topicsAr.value, newsFeedsAr: feedsAr.value }); if (JSON.stringify(accounts) !== accounts0) store.setExtra('newsAccounts', accounts); news.tab = 'foryou'; renderNews(); } },
   ] });
 }
 

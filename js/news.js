@@ -19,6 +19,17 @@ export const NEWS_FEED_SUGGESTIONS_AR = [ // general news sites, one tap to add 
   { name: 'CNN بالعربية', url: 'https://arabic.cnn.com/api/v1/rss/rss.xml' },
   { name: 'فرانس 24', url: 'https://www.france24.com/ar/rss' },
 ];
+// Ready-made sections (each one is a tab): news searches + category feeds, per language.
+export const NEWS_SECTIONS = {
+  football: { label: '⚽ كورة',
+    ar: { queries: ['كرة القدم'], feeds: ['https://arabic.cnn.com/api/v1/rss/sport/rss.xml', 'https://aawsat.com/feed/sports', 'https://www.france24.com/ar/%D8%B1%D9%8A%D8%A7%D8%B6%D8%A9/rss'] },
+    en: { queries: [], feeds: ['https://feeds.bbci.co.uk/sport/football/rss.xml'] } },
+  politics: { label: '🏛️ سياسة',
+    ar: { queries: [], feeds: ['https://feeds.bbci.co.uk/arabic/middleeast/rss.xml', 'https://arabic.cnn.com/api/v1/rss/middle-east/rss.xml', 'https://arabic.cnn.com/api/v1/rss/world/rss.xml', 'https://www.france24.com/ar/%D8%A7%D9%84%D8%B4%D8%B1%D9%82-%D8%A7%D9%84%D8%A3%D9%88%D8%B3%D8%B7/rss'] },
+    en: { queries: [], feeds: ['https://feeds.bbci.co.uk/news/world/rss.xml', 'https://feeds.bbci.co.uk/news/politics/rss.xml'] } },
+};
+const FEED_NAMES = { 'arabic.cnn.com': 'CNN بالعربية', 'aawsat.com': 'الشرق الأوسط', 'france24.com': 'فرانس 24', 'feeds.bbci.co.uk/arabic': 'BBC عربي', 'feeds.bbci.co.uk/sport': 'BBC Sport', 'feeds.bbci.co.uk/news': 'BBC News', 'aljazeera.net': 'الجزيرة' };
+const feedName = (u) => { const k = Object.keys(FEED_NAMES).find(x => String(u).includes(x)); return k ? FEED_NAMES[k] : ''; };
 export const NEWS_SOURCES = { bsky: 'Bluesky', hn: 'Hacker News', devto: 'DEV', rss: 'RSS', web: 'بحث الأخبار' };
 // Arabic or not: decides the text direction and which language filter a post belongs to
 export function isArabic(t) { const s = String(t || ''); const ar = (s.match(/[\u0600-\u06FF]/g) || []).length; const la = (s.match(/[A-Za-z]/g) || []).length; return ar > 0 && ar >= la * 0.4; }
@@ -127,26 +138,26 @@ async function rss2json(feedUrl) {
   if (d.status !== 'ok') throw new Error(d.message || 'RSS error');
   return d;
 }
-export async function rssFeed(feedUrl) {
+export async function rssFeed(feedUrl, extra = {}) {
   const d = await rss2json(feedUrl);
-  const site = host(d.feed?.link || feedUrl); const name = clean(d.feed?.title, 60) || site;
+  const site = host(d.feed?.link || feedUrl); const name = feedName(feedUrl) || clean(d.feed?.title, 60) || site;
   return { cursor: '', posts: (d.items || []).slice(0, 12).map(i => { const text = clean(i.title, 300); return { id: 'rss:' + (i.link || i.guid), src: 'rss', author: name, handle: site, authorKey: 'rss:' + host(feedUrl), avatar: d.feed?.image || favicon(site), text, url: i.link,
-    link: { url: i.link, title: '', desc: clean(i.description, 220), thumb: i.thumbnail || i.enclosure?.link || '', host: host(i.link) }, image: '', at: rssDate(i.pubDate), likes: 0, replies: 0, reposts: 0, lang: isArabic(text) ? 'ar' : 'en', following: true }; }) };
+    link: { url: i.link, title: '', desc: clean(i.description, 220), thumb: i.thumbnail || i.enclosure?.link || '', host: host(i.link) }, image: '', at: rssDate(i.pubDate), likes: 0, replies: 0, reposts: 0, lang: isArabic(text) ? 'ar' : 'en', following: true, ...extra }; }) };
 }
 // ---- news search by topic (Bing News RSS through the same bridge): this is where Arabic news by interest comes from ----
-export async function webNews(topic, { lang = 'ar' } = {}) {
+export async function webNews(topic, { lang = 'ar', tag = topic } = {}) {
   const d = await rss2json(`https://www.bing.com/news/search?q=${encodeURIComponent(topic)}&format=rss&setlang=${lang}&qft=${encodeURIComponent('sortbydate="1"')}`);
   return { cursor: '', posts: (d.items || []).slice(0, 12).map(i => {
     let url = i.link || ''; try { url = new URL(url).searchParams.get('url') || url; } catch {}
     const site = host(url); const text = clean(i.title, 300);
     return { id: 'web:' + (i.guid || url), src: 'web', author: site || 'News', handle: '', authorKey: 'web:' + site, avatar: favicon(site), text, url,
-      link: { url, title: '', desc: clean(i.description, 220), thumb: i.thumbnail || '', host: site }, image: '', at: rssDate(i.pubDate), likes: 0, replies: 0, reposts: 0, lang: isArabic(text) ? 'ar' : 'en', topic };
+      link: { url, title: '', desc: clean(i.description, 220), thumb: i.thumbnail || '', host: site }, image: '', at: rssDate(i.pubDate), likes: 0, replies: 0, reposts: 0, lang: isArabic(text) ? 'ar' : 'en', topic: tag };
   }).filter(p => p.text && (lang !== 'ar' || p.lang === 'ar')) };
 }
 
 // One round of everything. `cursors` (from the previous round) asks for the next pages instead.
 // Returns { posts, cursors, errors, asked }: a source that fails never blocks the others.
-export async function loadNews({ topics = [], topicsAr = [], accounts = [], feeds = [], extra = [], cursors = null } = {}) {
+export async function loadNews({ topics = [], topicsAr = [], accounts = [], feeds = [], extra = [], sections = [], cursors = null } = {}) {
   const jobs = [];
   const add = (key, run) => { if (!cursors || cursors[key]) jobs.push({ key, run: () => run(cursors ? cursors[key] : '') }); };
   for (const t of [...topics, ...extra]) {
@@ -160,6 +171,10 @@ export async function loadNews({ topics = [], topicsAr = [], accounts = [], feed
   }
   for (const a of accounts) add('ba:' + a.handle, (c) => bskyAuthor(a.handle, { cursor: c }));
   if (!cursors) for (const f of feeds) add('rss:' + f, () => rssFeed(f));
+  if (!cursors) for (const sec of sections) { // { label, queries: [{ q, lang }], feeds: [] }
+    for (const x of sec.queries || []) add('sq:' + x.q, () => webNews(x.q, { lang: x.lang, tag: sec.label }));
+    for (const f of sec.feeds || []) add('sf:' + f, () => rssFeed(f, { following: false, topic: sec.label }));
+  }
   const res = await Promise.allSettled(jobs.map(j => j.run()));
   const posts = []; const next = {}; const errors = [];
   res.forEach((r, i) => { if (r.status === 'fulfilled') { posts.push(...r.value.posts); if (r.value.cursor) next[jobs[i].key] = r.value.cursor; } else errors.push(`${jobs[i].key}: ${r.reason?.name === 'AbortError' ? 'timeout' : r.reason?.message || r.reason}`); });
@@ -206,4 +221,32 @@ export function timeAgo(ms, now = Date.now()) {
   if (m < 1) return 'الآن'; if (m < 60) return `${m} د`;
   const h = Math.round(m / 60); if (h < 24) return `${h} س`;
   const d = Math.round(h / 24); return d < 30 ? `${d} ي` : new Date(ms).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' });
+}
+
+// ---- weather (Open-Meteo: free, no key, readable from a browser) ----
+const WMO = [
+  [[0], '☀️', 'صافي', 'Clear sky'], [[1], '🌤️', 'صافي غالباً', 'Mostly clear'], [[2], '⛅', 'غائم جزئياً', 'Partly cloudy'], [[3], '☁️', 'غائم', 'Overcast'],
+  [[45, 48], '🌫️', 'شبورة / ضباب', 'Foggy'], [[51, 53, 55, 56, 57], '🌦️', 'رذاذ', 'Drizzle'], [[61, 63, 66], '🌧️', 'مطر', 'Rain'], [[65, 67], '🌧️', 'مطر غزير', 'Heavy rain'],
+  [[71, 73, 75, 77, 85, 86], '🌨️', 'ثلج', 'Snow'], [[80, 81], '🌦️', 'زخات مطر', 'Rain showers'], [[82], '⛈️', 'زخات غزيرة', 'Heavy showers'], [[95, 96, 99], '⛈️', 'عاصفة رعدية', 'Thunderstorm'],
+];
+export function weatherInfo(code, isDay = true) {
+  const w = WMO.find(x => x[0].includes(Number(code))) || [[], '🌡️', '—', ''];
+  return { icon: !isDay && Number(code) <= 1 ? '🌙' : w[1], ar: w[2], en: w[3] };
+}
+export async function findCity(q) {
+  const d = await getJSON(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=6&language=ar`);
+  return (d.results || []).map(r => ({ name: r.name, where: [r.admin1, r.country].filter(x => x && x !== r.name).join('، '), lat: r.latitude, lon: r.longitude }));
+}
+export async function getWeather(lat, lon) {
+  const u = new URL('https://api.open-meteo.com/v1/forecast');
+  Object.entries({ latitude: (+lat).toFixed(2), longitude: (+lon).toFixed(2), current: 'temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day',
+    hourly: 'temperature_2m,weather_code,precipitation_probability', daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max', timezone: 'auto', forecast_days: '7', forecast_hours: '24' }).forEach(([k, v]) => u.searchParams.set(k, v));
+  const d = await getJSON(u);
+  if (d.error || !d.current) throw new Error(d.reason || 'weather error');
+  const c = d.current, h = d.hourly || {}, y = d.daily || {};
+  const r = (n) => n == null ? null : Math.round(n);
+  return { at: Date.now(),
+    now: { temp: r(c.temperature_2m), feels: r(c.apparent_temperature), humidity: r(c.relative_humidity_2m), wind: r(c.wind_speed_10m), code: c.weather_code, day: c.is_day !== 0 },
+    hours: (h.time || []).map((t, i) => ({ time: t, temp: r(h.temperature_2m?.[i]), code: h.weather_code?.[i], rain: r(h.precipitation_probability?.[i]) })).slice(0, 24),
+    days: (y.time || []).map((t, i) => ({ date: t, code: y.weather_code?.[i], max: r(y.temperature_2m_max?.[i]), min: r(y.temperature_2m_min?.[i]), rain: r(y.precipitation_probability_max?.[i]) })) };
 }

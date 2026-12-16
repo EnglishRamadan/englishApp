@@ -502,3 +502,19 @@ div.news-tail { padding: 8px 0; }
 .news-result { display: flex; align-items: center; gap: 8px; }
 .news-result .news-av { width: 34px; height: 34px; }
 #modal-actions { flex-wrap: wrap; }
+
+/* ---------- weather ---------- */
+.wx-strip { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); direction: rtl; cursor: pointer; font-size: 15px; background: linear-gradient(90deg, rgba(56,189,248,.10), rgba(250,204,21,.10)); }
+.wx-strip .ic { font-size: 22px; } .wx-strip b { font-size: 18px; }
+.wx-wrap { padding: 14px 16px 0; direction: rtl; }
+.wx-big { display: flex; align-items: center; gap: 12px; margin: 12px 0; }
+.wx-big .ic { font-size: 56px; line-height: 1; } .wx-big .t { font-size: 52px; font-weight: 900; line-height: 1; }
+.wx-facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 8px; }
+.wx-facts div { display: flex; flex-direction: column; gap: 2px; }
+.wx-facts small { font-size: 12px; }
+.wx-hours { display: flex; gap: 6px; overflow-x: auto; padding: 8px 0 4px; }
+.wx-hour { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 54px; padding: 8px 4px; border-radius: 12px; background: var(--bg); }
+.wx-hour .ic { font-size: 22px; } .wx-hour small { font-size: 12px; white-space: pre; }
+.wx-day { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.wx-day:last-child { border-bottom: none; }
+.wx-day .d { width: 72px; font-weight: 700; } .wx-day .ic { font-size: 22px; }
