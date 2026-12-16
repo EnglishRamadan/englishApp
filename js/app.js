@@ -1,6 +1,6 @@
 import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt, capsulesPrompt, visualRules, drillItemsPrompt, drillJudgePrompt } from './prompts.js';
 import { renderVisual, makePhotoFinder } from './visuals.js';
-import { NEWS_DEFAULT_TOPICS, NEWS_DEFAULT_TOPICS_AR, NEWS_DEFAULT_FEEDS_AR, NEWS_FEED_SUGGESTIONS_AR, NEWS_DEFAULT_ACCOUNTS, NEWS_SOURCES, parseTopics, parseFeeds, loadNews, dedupe, rankNews, timeAgo, bskyFindAccounts, isArabic, newsWords, NEWS_SECTIONS, findCity, getWeather, weatherInfo } from './news.js';
+import { NEWS_DEFAULT_TOPICS, NEWS_DEFAULT_TOPICS_AR, NEWS_DEFAULT_FEEDS_AR, NEWS_FEED_SUGGESTIONS_AR, NEWS_DEFAULT_ACCOUNTS, NEWS_SOURCES, parseTopics, parseFeeds, loadNews, dedupe, rankNews, timeAgo, bskyFindAccounts, isArabic, newsWords, NEWS_SECTIONS, NEWS_TIERS, findCity, getWeather, weatherInfo } from './news.js';
 import { SB_UNITS, SB_STAGES, SB_PASS, sbUnitById, nextSbUnit, sbScenario } from './sentences.js';
 import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
 import { AIPM, aiUnitById, nextAiUnit } from './aipm.js';
@@ -12,7 +12,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.10.0';
+const VERSION = '2.11.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -2391,9 +2391,13 @@ function newsSectionKeys() {
 // sections resolved for the current language: [{ label, queries: [{ q, lang }], feeds }]
 function newsSectionList() {
   const langs = newsLang() === 'both' ? ['ar', 'en'] : [newsLang()];
-  return newsSectionKeys().map(k => ({ label: NEWS_SECTIONS[k].label, boost: NEWS_SECTIONS[k].boost || 0, queries: langs.flatMap(l => NEWS_SECTIONS[k][l].queries.map(q => ({ q, lang: l }))), feeds: langs.flatMap(l => NEWS_SECTIONS[k][l].feeds) }));
+  const obj = (x, key) => typeof x === 'string' ? { [key]: x } : x;
+  return newsSectionKeys().map(k => { const sec = NEWS_SECTIONS[k]; return { label: sec.label, boost: sec.boost || 0,
+    queries: langs.flatMap(l => sec[l].queries.map(q => ({ ...obj(q, 'q'), lang: l }))),
+    feeds: [...(sec.always?.feeds || []).map(f => ({ ...obj(f, 'url'), anyLang: true })), ...langs.flatMap(l => sec[l].feeds.map(f => obj(f, 'url')))] }; });
 }
-const newsLangOk = (x) => newsLang() === 'both' || (x.lang || 'en') === newsLang();
+const newsLangOk = (x) => x.anyLang || newsLang() === 'both' || (x.lang || 'en') === newsLang();
+const newsLangExact = (x) => newsLang() === 'both' || (x.lang || 'en') === newsLang();
 // What you liked most becomes an extra search, so the page drifts toward your taste.
 function newsExtraQueries(topics, arabic = false) {
   if (!topics.length) return [];
@@ -2407,7 +2411,7 @@ function renderNews() {
   const lb = $('#news-lang'); lb.textContent = NEWS_LANG_SHORT[newsLang()];
   lb.onclick = () => { const order = ['ar', 'both', 'en']; const next = order[(order.indexOf(newsLang()) + 1) % 3]; store.setSettings({ newsLang: next }); news.tab = 'foryou'; news.shown = 0; toast('لغة الأخبار: ' + NEWS_LANGS[next], 1500); renderNews(); };
   const tabs = $('#news-tabs'); tabs.innerHTML = '';
-  const tab = (id, label) => tabs.append(el('button', { class: 'chip' + (news.tab === id ? ' active' : ''), onclick: () => { news.tab = id; news.shown = 0; renderNews(); window.scrollTo(0, 0); } }, label));
+  const tab = (id, label) => tabs.append(el('button', { class: 'chip' + (news.tab === id ? ' active' : ''), onclick: () => { news.tab = id; news.sub = ''; news.shown = 0; renderNews(); window.scrollTo(0, 0); } }, label));
   const secs = newsSectionKeys().map(k => NEWS_SECTIONS[k].label);
   if (news.tab.startsWith('t:') && ![...topics, ...secs].includes(news.tab.slice(2))) news.tab = 'foryou';
   tab('foryou', '✨ ليك'); tab('weather', '🌤️ الجو'); secs.forEach(t => tab('t:' + t, t)); tab('following', '👥 بتابعهم'); topics.forEach(t => tab('t:' + t, t)); tab('saved', '🔖 المحفوظ');
@@ -2450,8 +2454,8 @@ function newsVisible() {
   const hidden = new Set(p.hidden), muted = new Set(p.muted);
   const all = news.posts.filter(x => !hidden.has(x.id) && !muted.has(x.authorKey));
   if (news.tab === 'following') return all.filter(x => x.following).sort((a, b) => b.at - a.at);
-  if (news.tab.startsWith('t:')) return all.filter(x => x.topic === news.tab.slice(2));
-  return all;
+  if (news.tab.startsWith('t:')) return all.filter(x => x.topic === news.tab.slice(2) && (!news.sub || x.tier === news.sub));
+  return all.filter(newsLangExact); // "for you" keeps to your language; the global English platforms stay in their section
 }
 function newsDraw() {
   const box = $('#news-list');
@@ -2459,6 +2463,12 @@ function newsDraw() {
   if (news.tab === 'weather') { $('#news-status').hidden = true; drawWeather(box); return; }
   const list = newsVisible();
   if (news.tab === 'foryou') box.append(weatherStrip());
+  const sec = news.tab.startsWith('t:') ? Object.values(NEWS_SECTIONS).find(x => x.label === news.tab.slice(2) && x.always) : null;
+  if (sec) { // a section with levels: all / global / regional / local
+    const row = el('div', { class: 'chips news-sub' });
+    [['', 'الكل'], ...Object.entries(NEWS_TIERS)].forEach(([k, v]) => row.append(el('button', { class: 'chip' + ((news.sub || '') === k ? ' active' : ''), onclick: () => { news.sub = k; news.shown = 0; newsDraw(); } }, v)));
+    box.append(row);
+  }
   if (!list.length) {
     if (news.loading) for (let i = 0; i < 4; i++) box.append(el('div', { class: 'news-post skeleton' }, [el('div', { class: 'news-av' }), el('div', { class: 'grow' }, [el('i'), el('i'), el('i')])]));
     else box.append(el('div', { class: 'empty', text: news.tab === 'saved' ? 'لسه محفظتش حاجة. دوس 🔖 على أي خبر.' : news.tab === 'following' ? 'مفيش بوستات من الحسابات اللي بتابعها. ضيف حسابات من ⚙️' : 'مفيش أخبار هنا دلوقتي.' }));
@@ -2491,6 +2501,7 @@ function newsCard(x, p = newsPrefs()) {
     el('b', { text: x.author, dir: 'auto' }),
     x.handle ? el('span', { class: 'muted', dir: 'ltr', text: (x.src === 'bsky' ? '@' : '') + x.handle }) : null,
     el('span', { class: 'muted', text: '· ' + timeAgo(x.at) }),
+    x.tier ? el('span', { class: 'news-tier', text: NEWS_TIERS[x.tier] || '' }) : null,
     el('span', { class: 'news-src', title: NEWS_SOURCES[x.src], text: SRC_ICON[x.src] || '' }),
   ]));
   if (x.text) body.append(el('div', { class: 'news-text', dir: 'auto', text: x.text }));

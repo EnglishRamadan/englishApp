@@ -27,6 +27,14 @@ export const NEWS_SECTIONS = {
   saudi: { label: '🇸🇦 السعودية', boost: 1.5, words: ['سعودية', 'سعودي', 'سعوديين', 'رياض', 'مملكة', 'جدة', 'saudi', 'riyadh', 'jeddah'],
     ar: { queries: ['أخبار السعودية'], feeds: ['https://sabq.org/rss.xml', 'https://aawsat.com/feed/gulf', 'https://www.alriyadh.com/section.main.xml', 'https://www.okaz.com.sa/rssFeed/0'] },
     en: { queries: [], feeds: ['https://www.arabnews.com/rss.xml', 'https://saudigazette.com.sa/rssFeed/74'] } },
+  // money & business on three levels. `always` = the big global platforms: they publish in English and
+  // are shown in this section whatever the news language is.
+  business: { label: '💰 مال وأعمال',
+    always: { feeds: [{ url: 'https://feeds.bloomberg.com/markets/news.rss', tier: 'global' }, { url: 'https://www.cnbc.com/id/10001147/device/rss/rss.html', tier: 'global' }, { url: 'https://www.ft.com/rss/home', tier: 'global' }, { url: 'https://feeds.content.dowjones.io/public/rss/WSJcomUSBusiness', tier: 'global' }] },
+    ar: { queries: [{ q: 'الاقتصاد السعودي', tier: 'local' }, { q: 'البورصة المصرية', tier: 'local' }],
+      feeds: [{ url: 'https://sa.investing.com/rss/news_14.rss', tier: 'global' }, { url: 'https://asharqbusiness.com/rss.xml', tier: 'regional' }, { url: 'https://aawsat.com/feed/economy', tier: 'regional' },
+        { url: 'https://www.alborsaanews.com/feed', tier: 'local' }, { url: 'https://www.youm7.com/rss/SectionRss?SectionID=297', tier: 'local' }, { url: 'https://hapijournal.com/feed/', tier: 'local' }, { url: 'https://www.okaz.com.sa/rssFeed/195', tier: 'local' }] },
+    en: { queries: [], feeds: [{ url: 'https://www.arabianbusiness.com/feed', tier: 'regional' }, { url: 'https://www.thenationalnews.com/arc/outboundfeeds/rss/category/business/?outputType=xml', tier: 'regional' }, { url: 'https://enterprise.press/feed/', tier: 'local' }, { url: 'https://www.dailynewsegypt.com/category/business/feed/', tier: 'local' }] } },
   football: { label: '⚽ كورة',
     ar: { queries: ['كرة القدم', 'الدوري المصري', 'دوري روشن السعودي'], feeds: ['https://arabic.cnn.com/api/v1/rss/sport/rss.xml', 'https://aawsat.com/feed/sports', 'https://www.france24.com/ar/%D8%B1%D9%8A%D8%A7%D8%B6%D8%A9/rss'] },
     en: { queries: [], feeds: ['https://feeds.bbci.co.uk/sport/football/rss.xml'] } },
@@ -34,7 +42,8 @@ export const NEWS_SECTIONS = {
     ar: { queries: [], feeds: ['https://feeds.bbci.co.uk/arabic/middleeast/rss.xml', 'https://arabic.cnn.com/api/v1/rss/middle-east/rss.xml', 'https://arabic.cnn.com/api/v1/rss/world/rss.xml', 'https://www.france24.com/ar/%D8%A7%D9%84%D8%B4%D8%B1%D9%82-%D8%A7%D9%84%D8%A3%D9%88%D8%B3%D8%B7/rss'] },
     en: { queries: [], feeds: ['https://feeds.bbci.co.uk/news/world/rss.xml', 'https://feeds.bbci.co.uk/news/politics/rss.xml'] } },
 };
-const FEED_NAMES = { 'youm7.com': 'اليوم السابع', 'cairo24.com': 'القاهرة 24', 'almasryalyoum.com': 'المصري اليوم', 'sabq.org': 'سبق', 'okaz.com.sa': 'عكاظ', 'alriyadh.com': 'جريدة الرياض', 'arabnews.com': 'Arab News', 'saudigazette.com.sa': 'Saudi Gazette', 'dailynewsegypt.com': 'Daily News Egypt', 'arabic.cnn.com': 'CNN بالعربية', 'aawsat.com': 'الشرق الأوسط', 'france24.com': 'فرانس 24', 'feeds.bbci.co.uk/arabic': 'BBC عربي', 'feeds.bbci.co.uk/sport': 'BBC Sport', 'feeds.bbci.co.uk/news': 'BBC News', 'aljazeera.net': 'الجزيرة' };
+export const NEWS_TIERS = { global: '🌍 عالمي', regional: '🌐 إقليمي', local: '📍 محلي' };
+const FEED_NAMES = { 'feeds.bloomberg.com': 'Bloomberg', 'cnbc.com': 'CNBC', 'ft.com': 'Financial Times', 'dowjones.io': 'The Wall Street Journal', 'asharqbusiness.com': 'الشرق بلومبرغ', 'investing.com': 'Investing.com', 'alborsaanews.com': 'جريدة البورصة', 'hapijournal.com': 'حابي', 'arabianbusiness.com': 'Arabian Business', 'thenationalnews.com': 'The National', 'enterprise.press': 'Enterprise', 'youm7.com': 'اليوم السابع', 'cairo24.com': 'القاهرة 24', 'almasryalyoum.com': 'المصري اليوم', 'sabq.org': 'سبق', 'okaz.com.sa': 'عكاظ', 'alriyadh.com': 'جريدة الرياض', 'arabnews.com': 'Arab News', 'saudigazette.com.sa': 'Saudi Gazette', 'dailynewsegypt.com': 'Daily News Egypt', 'arabic.cnn.com': 'CNN بالعربية', 'aawsat.com': 'الشرق الأوسط', 'france24.com': 'فرانس 24', 'feeds.bbci.co.uk/arabic': 'BBC عربي', 'feeds.bbci.co.uk/sport': 'BBC Sport', 'feeds.bbci.co.uk/news': 'BBC News', 'aljazeera.net': 'الجزيرة' };
 const feedName = (u) => { const k = Object.keys(FEED_NAMES).find(x => String(u).includes(x)); return k ? FEED_NAMES[k] : ''; };
 export const NEWS_SOURCES = { bsky: 'Bluesky', hn: 'Hacker News', devto: 'DEV', rss: 'RSS', web: 'بحث الأخبار' };
 // Arabic or not: decides the text direction and which language filter a post belongs to
@@ -195,9 +204,9 @@ export async function loadNews({ topics = [], topicsAr = [], accounts = [], feed
   for (const a of accounts) add('ba:' + a.handle, (c) => bskyAuthor(a.handle, { cursor: c }));
   if (!cursors) for (const f of feeds) add('rss:' + f, () => rssFeed(f));
   if (!cursors) for (const sec of sections) { // { label, queries: [{ q, lang }], feeds: [] }
-    const tagIt = (r) => { r.posts.forEach(p => { p.section = true; if (sec.boost) p.boost = sec.boost; }); return r; };
-    for (const x of sec.queries || []) add('sq:' + x.q, () => webNews(x.q, { lang: x.lang, tag: sec.label }).then(tagIt));
-    for (const f of sec.feeds || []) add('sf:' + f, () => rssFeed(f, { following: false, topic: sec.label }).then(tagIt));
+    const tagIt = (x) => (r) => { r.posts.forEach(p => { p.section = true; if (sec.boost) p.boost = sec.boost; if (x.tier) p.tier = x.tier; if (x.anyLang) p.anyLang = true; }); return r; };
+    for (const x of sec.queries || []) add('sq:' + x.q, () => webNews(x.q, { lang: x.lang, tag: sec.label }).then(tagIt(x)));
+    for (const f of sec.feeds || []) add('sf:' + f.url, () => rssFeed(f.url, { following: false, topic: sec.label }).then(tagIt(f)));
   }
   const res = await Promise.allSettled(jobs.map(j => j.run()));
   const posts = []; const next = {}; const errors = [];
