@@ -1,5 +1,6 @@
-import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt, capsulesPrompt, visualRules } from './prompts.js';
+import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt, capsulesPrompt, visualRules, drillItemsPrompt, drillJudgePrompt } from './prompts.js';
 import { renderVisual, makePhotoFinder } from './visuals.js';
+import { SB_UNITS, SB_STAGES, SB_PASS, sbUnitById, nextSbUnit, sbScenario } from './sentences.js';
 import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
 import { AIPM, aiUnitById, nextAiUnit } from './aipm.js';
 import { adhkarList, periodForNow, PERIOD_AR } from './adhkar.js';
@@ -10,7 +11,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.5.1';
+const VERSION = '2.6.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -164,7 +165,7 @@ function renderHome() {
   $('#today-card .eyebrow').textContent = scUnit ? `📚 ${scUnit.title}` : 'محادثة النهاردة';
   $('#today-title').textContent = `${sc.title} — ${sc.ar}`;
   $('#today-desc').textContent = sc.description;
-  renderUnitCard(); renderAiCard();
+  renderUnitCard(); renderAiCard(); renderSbCard();
   $('#btn-start-today').onclick = () => startSession(sc);
   $('#btn-pick-scenario').onclick = () => showView('scenarios');
   $('#btn-free').onclick = () => startSession(freeScenario($('#free-topic').value.trim()));
@@ -353,6 +354,7 @@ function openUnit(id) { openUnitId = id; showView('unit'); }
 let pathTrack = 'english';
 function renderPath() {
   $$('#path-tracks .chip').forEach(c => { c.classList.toggle('active', c.dataset.track === pathTrack); c.onclick = () => { pathTrack = c.dataset.track; renderPath(); }; });
+  if (pathTrack === 'sb') return renderSbPath();
   if (pathTrack === 'aipm') return renderAiPath();
   const prof = store.profile;
   const cur = currentUnit();
@@ -427,6 +429,7 @@ function renderAssessmentList(list) {
 }
 
 function renderUnit(id) {
+  if (sbUnitById(id)) return renderSbUnit(sbUnitById(id));
   if (aiUnitById(id)) return renderAiUnit(aiUnitById(id));
   const u = unitById(id); if (!u) { showView('path'); return; }
   const s = unitStats(u); const p = store.unitProgress(u.id);
@@ -596,7 +599,7 @@ function assessmentCard(a) {
 let session = null;
 let busy = false;
 
-async function startSession(scenario, { drive = false, minutes = null, quiet = false, extra = {}, briefing = true } = {}) {
+async function startSession(scenario, { drive = false, minutes = null, quiet = false, extra = {}, briefing = true, voice = false } = {}) {
   speech.unlockAudio();
   if (!providerReady()) {
     modal({ title: 'محتاج نضبط الذكاء الاصطناعي الأول', body: 'افتح الإعدادات واختار المزوّد (Claude أو GPT أو Ollama) وحط المفتاح أو عنوان الخادم.', actions: [{ label: 'الإعدادات', primary: true, onClick: () => showView('settings') }] });
@@ -616,6 +619,7 @@ async function startSession(scenario, { drive = false, minutes = null, quiet = f
   showView('chat');
   if (drive) showDrive();
   if (session.mode === 'shadow') { await shadowPrepare(); return; }
+  if (session.mode === 'drill') { await drillPrepare({ voice: drive || voice || !!(store.settings.callMode && speech.canListen()) }); return; }
   if (drive && briefing && store.settings.briefing) await speakBriefing();
   await sendToCoach('[START]', { hidden: true });
   if (!session) return;
@@ -694,7 +698,9 @@ function renderMessage(m) {
   if (m.hidden) return;
   const box = $('#messages');
   const wrap = el('div', { class: `msg ${m.role === 'user' ? 'me' : 'ai'}`, 'data-id': m.id });
+  if (m.tag) wrap.append(el('div', { class: 'msg-tag', text: m.tag }));
   wrap.append(el('div', { class: 'bubble', text: m.text }));
+  if (m.ar && store.settings.showArabic) wrap.append(el('div', { class: 'msg-ar', text: m.ar }));
   if (m.role === 'assistant' && m.visual && visualsOn()) { const v = renderVisual(m.visual, { getPhoto: photoFor(), compact: true }); if (v) wrap.append(v); }
   if (m.role === 'assistant') {
     const tools = el('div', { class: 'bubble-tools' });
@@ -736,6 +742,7 @@ function setStatus(text, isErr = false) {
 
 async function sendToCoach(text, { hidden = false } = {}) {
   if (!session || busy) return;
+  if (session.mode === 'drill') { if (!hidden && session.drill) { store.touchStreak(); await drillTurn(text); } return; }
   busy = true;
   let resumeCall = false, finishAfterReply = false;
   const userMsg = { id: uid(), role: 'user', text, hidden };
@@ -860,6 +867,9 @@ async function endSession(sess = session, { silent = false } = {}) {
       sess.report = { score: r.length ? Math.round(ok / r.length * 10) : null, summary: `راجعت ${r.length} كلمة وعرفت ${ok} منها.`, strengths: [], mistakes: [], tips: ok < r.length ? ['الكلمات اللي غلطت فيها هترجعلك بكرة في المراجعة.'] : [], phrases: [] };
     } else if (sess.mode === 'shadow') {
       sess.report = sess.report || { score: null, summary: 'تمرين تكرار.', strengths: [], mistakes: [], tips: [], phrases: [] };
+    } else if (sess.mode === 'drill') {
+      sess.report = sess.report || (sess.drill ? drillReport(sess) : { score: null, summary: 'تمرين بناء الجملة.', strengths: [], mistakes: [], tips: [], phrases: [] });
+      store.updateSession(sess.id, { drill: sess.drill });
     } else if (sess.mode === 'placement') {
       sess.report = finishPlacement(sess);
     } else if (sess.mode === 'assess' || sess.assessment) {
@@ -877,7 +887,7 @@ async function endSession(sess = session, { silent = false } = {}) {
     $('#btn-end').disabled = false; setStatus('');
   }
   session = null;
-  if (spokenSummary && sess.report && speech.canSpeak()) {
+  if (spokenSummary && sess.report && !sess.report.spoken && speech.canSpeak()) {
     setDriveState('🔊 الملخص');
     await speakReport(sess.report);
   }
@@ -909,6 +919,18 @@ function showReport(sess) {
     el('p', { class: 'muted', text: r?.summary || 'مفيش تقرير للجلسة دي.' }),
     el('p', { class: 'muted small', text: `⏱️ ${fmtDuration((sess.endedAt || Date.now()) - sess.startedAt)} · 💰 ${fmtUSD(sess.usage?.cost || 0)}${fmtLocal(sess.usage?.cost || 0, store.settings) ? ' ≈ ' + fmtLocal(sess.usage?.cost || 0, store.settings) : ''}` }),
   ]));
+  if (r?.drill) {
+    const nx = r.drill.nextId ? sbUnitById(r.drill.nextId) : null; const same = sbUnitById(r.drill.unitId);
+    body.append(el('div', { class: 'card center' }, [
+      el('div', { class: 'eyebrow', text: '🧱 بناء الجملة · صح من أول محاولة' }),
+      el('div', { class: 'result-level', text: `${r.drill.pct}%` }),
+      el('p', { class: 'muted small', text: `${r.drill.right} من ${r.drill.answered} · تعدّي النمط من ${SB_PASS}%${r.drill.passed ? ' ✅' : ''}` }),
+      el('div', { class: 'row gap wrap', style: 'justify-content:center' }, [
+        nx ? el('button', { class: 'btn primary', onclick: () => startSb(nx) }, `▶ النمط الجاي: ${ltr(nx.title)}`) : null,
+        same ? el('button', { class: nx ? 'btn' : 'btn primary', onclick: () => startSb(same) }, '🔁 كرّر النمط ده تاني') : null,
+      ]),
+    ]));
+  }
   if (sess.assessment) body.append(assessmentCard(sess.assessment));
   if (sess.placement) body.append(el('div', { class: 'card center' }, [el('div', { class: 'eyebrow', text: 'نتيجة اختبار الكلام' }), el('div', { class: 'result-level', text: sess.placement.level }), el('div', { class: 'bands' }, [bandEl('طلاقة', sess.placement.fluency), bandEl('مفردات', sess.placement.vocabulary), bandEl('قواعد', sess.placement.grammar), bandEl('المستوى', sess.placement.level)])]));
   if (r?.strengths?.length) body.append(el('div', { class: 'card' }, [el('div', { class: 'eyebrow', text: '✅ نقاط قوة' }), el('ul', { class: 'report-list' }, r.strengths.map(s => el('li', { text: s })))]));
@@ -988,6 +1010,9 @@ function photoFor() {
 }
 function showDriveVisual(v) {
   const box = $('#drive-visual'); if (!box) return;
+  const key = v ? JSON.stringify(v) : '';
+  if (key && box.__key === key && !box.hidden) return; // same picture: keep it, no flicker
+  box.__key = key;
   box.innerHTML = '';
   const node = v && visualsOn() && store.settings.driveVisuals !== false ? renderVisual(v, { getPhoto: photoFor() }) : null;
   box.hidden = !node;
@@ -1025,6 +1050,7 @@ function setDriveState(text, cls = '') {
 function nextAiSession() { const u = currentAiUnit() || startAiTrack(); return nextScenarioInUnit(u) || u.sessions[0]; }
 function driveScenario() {
   const tr = store.settings.driveTrack || 'english';
+  if (tr === 'sb') return sbScenario(currentSbUnit());
   if (tr === 'aipm') return nextAiSession();
   if (tr === 'mix') { const last = store.sessions.filter(x => x.endedAt).slice(-1)[0]; return last?.track === 'aipm' ? todayScenario() : nextAiSession(); }
   return todayScenario();
@@ -1258,6 +1284,7 @@ async function handleVoiceCommand(raw) {
     if (/^(ok |okay |coach )?(continue|resume|go on|i'm back|i am back|let's continue|lets continue)$/.test(t)) { callPaused = false; await say('Welcome back. Go on.'); resume(); return true; }
     return false;
   }
+  if (session?.mode === 'drill' && !DRILL_VOICE_OK.test(t)) return false; // in a drill almost everything said is an answer
   if (/^(coach )?(end call|end the call|end session|end the session|stop|stop the session|hang up|finish|that's enough|thats enough|goodbye coach|bye coach)$/.test(t)) {
     const sess = session; await endCall(); await say('Okay, ending the session.'); if (sess) endSession(sess); return true;
   }
@@ -1267,7 +1294,7 @@ async function handleVoiceCommand(raw) {
   if (/^(slower|slow down|speak slower|too fast)$/.test(t)) { store.setSettings({ ttsRate: Math.max(0.7, +(store.settings.ttsRate - 0.1).toFixed(2)) }); await say('Okay, slower.'); resume(); return true; }
   if (/^(faster|speed up|speak faster|too slow)$/.test(t)) { store.setSettings({ ttsRate: Math.min(1.3, +(store.settings.ttsRate + 0.1).toFixed(2)) }); await say('Okay, faster.'); resume(); return true; }
   if (/^(pause|wait|hold on|one moment|give me a minute)$/.test(t)) { callPaused = true; await say('Paused. Say "continue" when you are ready.'); resume(); return true; }
-  if (/^(help|what can i say|commands)$/.test(t)) { await say('You can say: repeat, slower, faster, translate, what does a word mean, new topic, AI lesson, English practice, review words, tell me a story, repeat after me, pause, a number of minutes, or end call.'); resume(); return true; }
+  if (/^(help|what can i say|commands)$/.test(t)) { await say('You can say: repeat, slower, faster, translate, what does a word mean, new topic, AI lesson, English practice, sentence practice, review words, tell me a story, repeat after me, pause, a number of minutes, or end call.'); resume(); return true; }
   if ((m = t.match(/^(?:what does|what's|what is) (.+?) (?:mean|means)$/)) || (m = t.match(/^(?:meaning of|define|explain) (.+)$/))) {
     const word = m[1].replace(/^(the word |the phrase )/, '').trim();
     setCallState('💭 بشرح…');
@@ -1303,6 +1330,9 @@ async function handleVoiceCommand(raw) {
   if (/^(english practice|english lesson|english track|back to english|english scenario)$/.test(t)) {
     const sc = todayScenario(); await say(`Okay. ${sc.title}.`); await switchSession(sc); return true;
   }
+  if (/^(sentence practice|sentence builder|sentence drill|sentence building|build sentences|practice sentences)$/.test(t)) {
+    const u = currentSbUnit(); await say(`Okay. Sentence practice: ${u.title}.`); await switchSession(sbScenario(u)); return true;
+  }
   if (/^(review words|review my words|vocabulary review|review vocabulary|let's review words|lets review words)$/.test(t)) {
     const due = dueCards(store.vocab).slice(0, 10);
     if (!due.length) { await say('You have no words to review right now.'); resume(); return true; }
@@ -1317,7 +1347,7 @@ function randomScenario() {
   return pool[Math.floor(Math.random() * pool.length)] || SCENARIOS[0];
 }
 // End the current session quietly and start another one in the same (call / drive) setting.
-async function switchSession(scenario, extra = {}) {
+async function switchSession(scenario, extra = {}, minutes = null) {
   const wasDrive = driveMode;
   const prev = session;
   callMode = false; callPaused = false;
@@ -1325,7 +1355,7 @@ async function switchSession(scenario, extra = {}) {
   if (prev) { const turns = prev.messages.filter(m => m.role === 'user' && !m.hidden).length; store.updateSession(prev.id, { endedAt: Date.now() }); if (!turns) store.deleteSession(prev.id); }
   session = null;
   $('#call-bar').hidden = true; $('#btn-call').classList.remove('active');
-  await startSession(scenario, { drive: wasDrive, quiet: true, extra, minutes: prev?.plannedMin ?? null, briefing: false });
+  await startSession(scenario, { drive: wasDrive, quiet: true, extra, minutes: minutes ?? prev?.plannedMin ?? null, briefing: false, voice: true });
   if (session && !callMode && !wasDrive) startCall();
 }
 
@@ -1423,6 +1453,230 @@ async function callListen() {
     },
     onError: (msg) => { $('#call-transcript').textContent = '⚠️ ' + msg; },
   });
+}
+
+// ---------- sentence builder (one pattern at a time: cue → answer → correction → repeat) ----------
+function sbState() { const s = store.getExtra('sb') || {}; return { current: s.current || null, units: s.units || {} }; }
+function currentSbUnit() { const s = sbState(); return sbUnitById(s.current) || SB_UNITS.find(u => !s.units[u.id]?.passedAt) || SB_UNITS[0]; }
+function sbPassedCount() { const s = sbState(); return SB_UNITS.filter(u => s.units[u.id]?.passedAt).length; }
+const ltr = (t) => `\u2066${t}\u2069`; // keeps an English title in its own order inside Arabic text
+const sbFormula = (u) => ({ type: 'formula', title: u.title, blocks: u.blocks, example: u.example });
+function startSb(unit = currentSbUnit(), opts = {}) { return startSession(sbScenario(unit), opts); }
+function renderSbCard() {
+  const u = currentSbUnit(); const st = sbState().units[u.id]; const passed = sbPassedCount();
+  $('#sb-card-n').textContent = `${u.n}/${SB_UNITS.length}`;
+  $('#sb-card-title').textContent = ltr(`${u.n}. ${u.title}`);
+  $('#sb-card-sub').textContent = `${u.ar}${st?.runs ? ` · آخر نتيجة ${st.last}% (محتاج ${SB_PASS}% عشان تعدّي)` : ' · نمط واحد في المرة: اسمع، كوّن الجملة، واتصحّح وكرّر'}`;
+  $('#sb-card-progress i').style.width = `${Math.round(passed / SB_UNITS.length * 100)}%`;
+  $('#btn-sb-main').textContent = st?.runs ? '🧱 كمّل التمرين' : '🧱 ابدأ التمرين';
+  $('#btn-sb-main').onclick = () => startSb(u);
+  $('#btn-sb-open').onclick = () => { pathTrack = 'sb'; showView('path'); };
+}
+function renderSbPath() {
+  const cur = currentSbUnit(); const s = sbState(); const passed = sbPassedCount();
+  $('#path-level').hidden = false; $('#path-level').textContent = `${cur.n}/${SB_UNITS.length}`; $('#path-level').classList.remove('ai');
+  const st = $('#path-status'); st.innerHTML = '';
+  st.append(el('div', { class: 'eyebrow', text: `🧱 بناء الجملة · ${passed}/${SB_UNITS.length} نمط اتقنته` }),
+    el('b', { text: `النمط الحالي: ${ltr(cur.title)}` }),
+    el('div', { class: 'progress' }, [el('i', { style: `width:${Math.round(passed / SB_UNITS.length * 100)}%; background:#d97706` })]),
+    el('p', { class: 'muted small', text: `كورس لحاجة واحدة بس: إزاي تكوّن الجملة صح. كل تمرين نمط واحد: تكرّر جمل نموذجية، تحوّل (نفي / سؤال / زمن)، تكوّن الجملة من إشارة، ترتّب كلمات، وتعمل جملتك. كل غلطة بتتصحح وتكرر الصح مرتين، والجملة بترجعلك تاني في نفس التمرين. تعدّي النمط لما تجيب ${SB_PASS}% من أول محاولة.` }),
+    el('div', { class: 'row gap wrap' }, [el('button', { class: 'btn primary', onclick: () => startSb(cur) }, '🧱 ابدأ التمرين'), el('button', { class: 'btn', onclick: () => openUnit(cur.id) }, 'افتح النمط الحالي')]));
+  const box = $('#path-levels'); box.innerHTML = '';
+  let stage = 0;
+  SB_UNITS.forEach(x => {
+    if (x.stage !== stage) { stage = x.stage; box.append(el('h3', { class: 'section-title', text: `${stage}. ${SB_STAGES[stage]}` })); }
+    const p = s.units[x.id];
+    box.append(el('div', { class: 'unit-row' + (cur.id === x.id ? ' current' : p?.passedAt ? ' done' : ''), onclick: () => openUnit(x.id) }, [
+      el('div', { class: 't' }, [el('span', { class: 'n', text: `${x.n}.` }), x.title, p?.passedAt ? ' ✅' : cur.id === x.id ? ' ▶' : '', p?.runs ? el('span', { class: 'tag', text: `${p.best}%` }) : null]),
+      el('div', { class: 'd', text: x.ar }),
+      el('div', { class: 'progress' }, [el('i', { style: `width:${p?.passedAt ? 100 : Math.min(95, p?.best || 0)}%; background:#d97706` })]),
+    ]));
+  });
+  $('#path-assessments').innerHTML = '';
+}
+function renderSbUnit(u) {
+  const p = sbState().units[u.id]; const cur = currentSbUnit();
+  $('#unit-title').textContent = ltr(`${u.n}. ${u.title}`); $('#unit-ar').textContent = `🧱 بناء الجملة · ${u.ar}`;
+  const b = $('#unit-body'); b.innerHTML = '';
+  b.append(el('div', { class: 'card' }, [
+    el('div', { class: 'eyebrow', text: `📐 النمط · ${p?.runs ? `${p.runs} تمرين · أحسن نتيجة ${p.best}%${p.passedAt ? ' ✅' : ''}` : 'لسه مبدأتش'}` }),
+    renderVisual(sbFormula(u), { compact: true }),
+    el('p', { class: 'muted', style: 'margin-top:10px', text: u.why }),
+    el('div', { class: 'row gap wrap', style: 'margin-top:10px' }, [
+      el('button', { class: 'btn primary', onclick: () => startSb(u) }, '🧱 ابدأ التمرين'),
+      el('button', { class: 'btn', onclick: () => startSb(u, { drive: true, quiet: true }) }, '🚗 في وضع السواقة'),
+      cur.id !== u.id ? el('button', { class: 'btn small', onclick: () => { const s = sbState(); s.current = u.id; store.setExtra('sb', s); toast('بقى النمط الحالي'); renderSbUnit(u); } }, 'اجعله النمط الحالي') : null,
+    ]),
+  ]));
+  b.append(el('div', { class: 'card' }, [el('div', { class: 'eyebrow', text: '✅ أمثلة' }), ...u.examples.map(x => el('div', { class: 'sb-ex' }, [el('div', { class: 'en', dir: 'ltr', text: x.en }), el('div', { class: 'muted small', text: x.ar }), speech.canSpeak() ? el('button', { class: 'btn small', onclick: () => speech.speak(x.en) }, '🔊') : null]))]));
+  b.append(el('div', { class: 'card' }, [el('div', { class: 'eyebrow', text: '⚠️ أخطاء شائعة عند العرب' }), ...u.pitfalls.map(x => el('div', { class: 'mistake' }, [el('div', { class: 'en' }, [el('span', { class: 'orig', text: x.x }), ' → ', el('span', { class: 'fix', text: x.v })])]))]));
+}
+
+// compare what was said with a target sentence, ignoring punctuation, case and contractions
+const canon = (t) => norm(String(t || '').replace(/[’‘`]/g, "'")).replace(/\bcan't\b/g, 'can not').replace(/\bcannot\b/g, 'can not').replace(/\bwon't\b/g, 'will not').replace(/n't\b/g, ' not').replace(/\bi'm\b/g, 'i am').replace(/'re\b/g, ' are').replace(/'ll\b/g, ' will').replace(/'ve\b/g, ' have').replace(/\b(it|he|she|that|there|what|where|who|here)'s\b/g, '$1 is').replace(/\s+/g, ' ').trim();
+const sameSentence = (a, b) => !!canon(a) && canon(a) === canon(b);
+const DRILL_LABEL = { repeat: '🔁 كرّر', transform: '🔧 حوّل', tell: '🗣️ كوّن الجملة', order: '🧩 رتّب', free: '✍️ جملتك' };
+const DRILL_VOICE_OK = /^(coach )?(end call|end the call|end session|end the session|stop the session|hang up|goodbye coach|bye coach|repeat that|say that again|say it again|pardon|what did you say|slower|slow down|speak slower|too fast|faster|speed up|speak faster|too slow|pause|hold on|one moment|give me a minute|continue|resume|help|what can i say|commands|translate|translation|translate that|in arabic|new topic|english practice|ai lesson|review words|sentence practice|sentence builder|sentence drill)$/;
+
+async function drillSpeak(text, slow = false) {
+  const rate = slow ? Math.min(store.settings.ttsRate, 0.9) : store.settings.ttsRate;
+  if (callMode) { try { await speech.speak(text, { rate }); } catch {} }
+  else if (store.settings.autoSpeak && speech.canSpeak()) { speech.stopSpeaking(); speech.speak(text, { rate }).catch(() => {}); }
+}
+async function drillPrepare({ voice = false } = {}) {
+  const sess = session;
+  const unit = sbUnitById(sess.scenario.sbUnitId) || currentSbUnit();
+  busy = true;
+  setCallState('💭 بجهّز التمرين…');
+  const typing = el('div', { class: 'msg ai' }, [el('div', { class: 'bubble typing' }, [el('i'), el('i'), el('i')])]);
+  $('#messages').append(typing);
+  try {
+    const st = sbState();
+    const review = SB_UNITS.filter(u => st.units[u.id]?.passedAt && u.id !== unit.id).sort(() => Math.random() - 0.5).slice(0, 2);
+    const data = extractJSON(await ask({ system: drillItemsPrompt({ unit, level: store.settings.level, job: learnerJob(), review }), messages: [{ role: 'user', content: 'Write the items now.' }] }));
+    const seen = new Set();
+    const items = (Array.isArray(data?.items) ? data.items : []).map(x => ({ type: DRILL_LABEL[x?.type] ? x.type : 'transform', say: normSpace(x?.say), answer: normSpace(x?.answer), ar: normSpace(x?.ar) }))
+      .filter(x => x.answer && (x.type === 'repeat' || x.say) && !seen.has(canon(x.answer)) && seen.add(canon(x.answer))).slice(0, 14);
+    if (items.length < 6) throw new Error('رد غير متوقع من الموديل');
+    if (session !== sess) return;
+    sess.drill = { unitId: unit.id, items, queue: items.map((_, i) => i), phase: 'answer', target: '', tries: 0, reps: 0, first: {}, returns: {} };
+    store.updateSession(sess.id, { drill: sess.drill });
+    const introText = `Pattern ${unit.n}: ${unit.title}. ${unit.intro}`;
+    const intro = { id: uid(), role: 'assistant', text: introText, visual: sbFormula(unit), ar: unit.why };
+    sess.messages.push(intro); typing.remove(); renderMessage(intro); scrollBottom();
+    lastCoachText = introText; $('#drive-coach').textContent = introText; showDriveVisual(sbFormula(unit));
+    if (voice) startCall(); // busy is still true, so listening starts after the first cue
+    setCallState('🔊 المدرّب بيتكلم…');
+    await drillSpeak(introText);
+    busy = false;
+    if (session === sess) await drillAsk();
+  } catch (e) {
+    typing.remove(); busy = false;
+    setStatus('⚠️ ' + errText(e), true); setDriveState('⚠️ ' + errText(e));
+    if (session === sess) { store.deleteSession(sess.id); session = null; hideDrive(); keepAwake(false); }
+  }
+}
+async function drillAsk(prefix = '') {
+  const sess = session; if (!sess?.drill) return;
+  const d = sess.drill;
+  const timeUp = driveMode && sess.plannedMin && Date.now() - sess.startedAt >= sess.plannedMin * 60000; // the clock only rules while driving
+  if (!d.queue.length || timeUp) return drillFinish(prefix);
+  const idx = d.queue[0]; const it = d.items[idx]; const unit = sbUnitById(d.unitId);
+  d.phase = 'answer'; d.target = ''; d.tries = 0; d.reps = 0;
+  const cue = it.type === 'repeat' ? `Repeat: ${it.answer}` : it.say;
+  const left = new Set(d.queue).size; const pos = d.items.length - left + 1;
+  const msg = { id: uid(), role: 'assistant', text: cue, tag: `${DRILL_LABEL[it.type]} · ${pos}/${d.items.length}${d.returns[idx] ? ' · رجعتلك تاني' : ''}`, ar: it.type === 'repeat' || it.type === 'tell' ? it.ar : '' };
+  sess.messages.push(msg); renderMessage(msg); scrollBottom();
+  store.updateSession(sess.id, { messages: sess.messages, drill: d });
+  lastCoachText = cue; $('#drive-coach').textContent = cue; showDriveVisual(sbFormula(unit));
+  $('#drive-title').textContent = `🧱 ${pos}/${d.items.length} · ${DRILL_LABEL[it.type]}`;
+  $('#drive-you').textContent = msg.ar || '';
+  busy = true; setCallState('🔊 اسمع وجاوب…');
+  await drillSpeak(`${prefix} ${cue}`.trim(), it.type === 'repeat');
+  busy = false;
+  if (callMode && session === sess) callListen();
+}
+async function drillJudge(unit, it, heard) {
+  try {
+    const data = extractJSON(await ask({ system: drillJudgePrompt({ unit }), messages: [{ role: 'user', content: `ITEM TYPE: ${it.type}\nINSTRUCTION: ${it.say || 'Repeat the sentence.'}\nMODEL ANSWER: ${it.answer}\nLEARNER SAID: ${heard}` }] }));
+    if (data && typeof data.ok === 'boolean') {
+      const corrected = normSpace(data.corrected) || it.answer;
+      if (!data.ok && sameSentence(corrected, heard)) return { ok: true };
+      return { ok: data.ok, corrected, tip: normSpace(data.tip).slice(0, 120), ar: normSpace(data.ar), category: data.category };
+    }
+  } catch (e) { console.warn('drill judge failed', e); }
+  return wordDiff(canon(it.answer), canon(heard)).score >= 0.9 ? { ok: true } : { ok: false, corrected: it.answer, tip: '', ar: '', category: '' };
+}
+async function drillTurn(heard) {
+  const sess = session; if (!sess?.drill || busy) return;
+  const d = sess.drill; if (!d.queue.length) return;
+  const idx = d.queue[0]; const it = d.items[idx]; const unit = sbUnitById(d.unitId);
+  busy = true; setCallState('💭 بصحّح…');
+  speech.stopSpeaking();
+  const userMsg = { id: uid(), role: 'user', text: heard };
+  sess.messages.push(userMsg); renderMessage(userMsg); scrollBottom();
+  const giveUp = /^(skip|next|pass|i don't know|i do not know|i dont know|no idea|tell me|tell me the answer)$/.test(norm(heard.replace(/[’‘`]/g, "'")));
+  const requeue = () => { d.queue.shift(); d.returns[idx] = (d.returns[idx] || 0) + 1; if (d.returns[idx] <= 2) d.queue.splice(Math.min(3, d.queue.length), 0, idx); };
+  let feedback, visual = null, advance = false;
+  if (d.phase === 'answer') {
+    let v;
+    if (giveUp) v = { ok: false, corrected: it.answer, tip: '', ar: '', skipped: true };
+    else if (sameSentence(heard, it.answer)) v = { ok: true };
+    else if (it.type === 'repeat') { const { score, missed } = wordDiff(canon(it.answer), canon(heard)); v = score >= 0.85 ? { ok: true } : { ok: false, corrected: it.answer, tip: missed.length ? `Watch: ${missed.slice(0, 3).join(', ')}.` : '', ar: missed.length ? `الكلمات اللي اختلفت: ${missed.join('، ')}` : '', category: 'pronunciation' }; }
+    else v = await drillJudge(unit, it, heard);
+    if (session !== sess) { busy = false; return; }
+    if (d.first[idx] === undefined) d.first[idx] = !!v.ok;
+    if (v.ok) {
+      userMsg.correction = { hasError: false };
+      feedback = ['Correct!', 'Exactly.', 'Well done.', 'Perfect.', 'That\'s right.'][Math.floor(Math.random() * 5)];
+      d.queue.shift(); advance = true;
+    } else {
+      d.phase = 'repeat'; d.target = v.corrected || it.answer; d.tries = 0; d.reps = 0;
+      if (!v.skipped) userMsg.correction = { hasError: true, original: heard, corrected: d.target, explanation: v.ar || '', better: '', category: CATEGORIES[v.category] ? v.category : '' };
+      const tip = v.tip ? v.tip.replace(/[.!\s]*$/, '. ') : '';
+      feedback = `${v.skipped ? 'No problem.' : 'Not quite.'} ${tip}Say: ${d.target}`;
+      visual = { type: 'fix', wrong: v.skipped ? '' : heard, right: d.target, tip: v.tip || '', ar: v.ar || '' };
+    }
+  } else { // repeat the corrected sentence until it is right twice
+    const ok = !giveUp && wordDiff(canon(d.target), canon(heard)).score >= 0.85;
+    if (ok && ++d.reps < 2) feedback = `Good. Once more: ${d.target}`;
+    else if (ok) { feedback = 'Good.'; requeue(); advance = true; }
+    else if (!giveUp && ++d.tries < 3) feedback = `Listen again: ${d.target}`;
+    else { feedback = 'Okay, we will come back to this one.'; requeue(); advance = true; }
+    if (!advance) visual = { type: 'fix', wrong: '', right: d.target, tip: ok ? 'Once more' : '', ar: '' };
+  }
+  const old = $(`.msg[data-id="${userMsg.id}"]`); if (old) old.remove(); renderMessage(userMsg);
+  const aiMsg = { id: uid(), role: 'assistant', text: feedback }; // in the chat the correction sits under the learner's bubble; the fix card is for the drive screen
+  sess.messages.push(aiMsg); renderMessage(aiMsg); scrollBottom();
+  store.updateSession(sess.id, { messages: sess.messages, drill: d });
+  if (advance) { busy = false; return drillAsk(feedback); }
+  lastCoachText = feedback; $('#drive-coach').textContent = feedback; showDriveVisual(visual || sbFormula(unit));
+  setCallState('🔊 اسمع وكرّر…');
+  await drillSpeak(feedback, true);
+  busy = false;
+  if (callMode && session === sess) callListen();
+}
+// Result of a drill session (also when it is ended early); saves progress once.
+function drillReport(sess) {
+  const d = sess.drill; const unit = sbUnitById(d.unitId) || SB_UNITS[0];
+  const answered = Object.keys(d.first).length; const right = Object.values(d.first).filter(Boolean).length;
+  const pct = answered ? Math.round(right / answered * 100) : 0;
+  const complete = !d.queue.length || answered >= Math.min(8, d.items.length);
+  const passed = complete && pct >= SB_PASS;
+  const next = nextSbUnit(unit.id);
+  if (!d.saved && answered >= 3) {
+    d.saved = true;
+    const st = sbState(); const u = st.units[unit.id] || { runs: 0, best: 0 };
+    u.runs++; u.last = pct; u.best = Math.max(u.best || 0, pct); if (passed && !u.passedAt) u.passedAt = Date.now();
+    st.units[unit.id] = u;
+    const cur = currentSbUnit();
+    if (passed && cur.id === unit.id && next) st.current = next.id; else if (!st.current) st.current = cur.id;
+    store.setExtra('sb', st);
+  }
+  const mistakes = sess.messages.filter(m => m.correction?.hasError).slice(0, 6).map(m => ({ original: m.correction.original, corrected: m.correction.corrected, note: m.correction.explanation }));
+  return {
+    score: Math.round(pct / 10), summary: `نمط ${ltr(unit.title)}: جاوبت ${right} من ${answered} صح من أول محاولة (${pct}%). ${passed ? (next ? `عدّيت النمط ✅ والجاي: ${ltr(next.title)}.` : 'خلّصت الكورس كله ✅') : complete ? `محتاج ${SB_PASS}% عشان تعدّي، فهنكرر النمط ده تاني.` : 'التمرين مخلصش، كمّله المرة الجاية.'}`,
+    strengths: [], mistakes, tips: passed ? ['كرّر الجمل اللي غلطت فيها بصوت عالي مرتين قبل ما تبدأ النمط الجاي.'] : ['التكرار هو الحل: اعمل نفس التمرين تاني، الجمل هتتغير بس النمط واحد.'],
+    phrases: d.items.filter(x => x.type === 'repeat').slice(0, 3).map(x => x.answer), drill: { unitId: unit.id, pct, passed, answered, right, nextId: passed && next ? next.id : null },
+  };
+}
+async function drillFinish(prefix = '') {
+  const sess = session; if (!sess?.drill) return;
+  sess.report = drillReport(sess);
+  const r = sess.report.drill; const next = r.nextId ? sbUnitById(r.nextId) : null;
+  const left = sess.plannedMin ? sess.plannedMin - (Date.now() - sess.startedAt) / 60000 : null; // null = no time limit
+  const goOn = callMode && driveMode && (left === null || left >= 3); // still driving: another round right away (the next pattern, or the same one again)
+  const recap = sess.report.mistakes.slice(0, 3).map(m => `Remember: ${m.corrected}`).join(' ');
+  const text = `${prefix} You got ${r.right} out of ${r.answered} right on the first try. ${r.passed ? (next ? `This pattern is done. Next: ${next.title}.` : 'You have finished the whole course. Well done!') : `We will practise this pattern again${goOn ? ' now' : ' next time'}.`} ${recap}`.replace(/\s+/g, ' ').trim();
+  sess.report.spoken = true;
+  store.updateSession(sess.id, { report: sess.report, drill: sess.drill });
+  const msg = { id: uid(), role: 'assistant', text }; sess.messages.push(msg); renderMessage(msg); scrollBottom();
+  store.updateSession(sess.id, { messages: sess.messages });
+  lastCoachText = text; $('#drive-coach').textContent = text; showDriveVisual(null);
+  busy = true; setCallState('🔊 النتيجة'); await drillSpeak(text); busy = false;
+  if (session !== sess) return;
+  if (goOn && callMode) return switchSession(sbScenario(currentSbUnit()), {}, left === null ? null : Math.max(3, Math.round(left)));
+  endSession(sess);
 }
 
 // ---------- shadowing (repeat after me) ----------
@@ -2310,7 +2564,7 @@ async function boot() {
   const bumpFont = (d) => { const v = Math.max(22, Math.min(52, (store.settings.driveFont || 32) + d)); store.setSettings({ driveFont: v }); applyDriveFont(); };
   $('#drive-font-down').onclick = () => bumpFont(-4);
   $('#drive-font-up').onclick = () => bumpFont(4);
-  $('#drive-pics').onclick = () => { const on = store.settings.driveVisuals === false; store.setSettings({ driveVisuals: on }); syncVisualToggle(); if (!on) showDriveVisual(null); else { const last = session?.messages.filter(m => m.role === 'assistant').slice(-1)[0]; showDriveVisual(last?.visual); } toast(on ? '🖼️ الرسومات ظاهرة' : 'الرسومات مخفية', 1200); };
+  $('#drive-pics').onclick = () => { const on = store.settings.driveVisuals === false; store.setSettings({ driveVisuals: on }); syncVisualToggle(); if (!on) showDriveVisual(null); else { const last = session?.messages.filter(m => m.role === 'assistant').slice(-1)[0]; showDriveVisual(last?.visual || (session?.drill ? sbFormula(sbUnitById(session.drill.unitId) || SB_UNITS[0]) : null)); } toast(on ? '🖼️ الرسومات ظاهرة' : 'الرسومات مخفية', 1200); };
   showView('home');
   // service worker (ignored inside sandboxed viewers)
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {

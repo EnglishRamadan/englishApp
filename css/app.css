@@ -425,3 +425,33 @@ textarea.input { resize: none; max-height: 120px; }
 .msg .vis.compact .vis-photo img { height: 140px; }
 .msg .vis.compact .vis-step { min-width: 54px; }
 .drive-font #drive-pics.off { opacity: .45; text-decoration: line-through; }
+
+/* ---------- sentence builder ---------- */
+.sb-card { border-inline-start: 4px solid #d97706; }
+.sb-card .progress i { background: #d97706; }
+.level-pill.sb { background: #d97706; }
+.msg-tag { font-size: 11px; font-weight: 700; color: #b45309; margin: 0 4px 3px; }
+.msg-ar { font-size: 13px; color: var(--muted); margin: 4px 4px 0; direction: rtl; text-align: right; max-width: 86%; }
+.sb-ex { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line, rgba(0,0,0,.08)); }
+.sb-ex:last-child { border-bottom: none; }
+.sb-ex .en { font-weight: 700; text-align: left; }
+.sb-ex .muted { grid-column: 1; }
+.sb-ex .btn { grid-column: 2; grid-row: 1 / span 2; }
+.vis-formula { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; direction: ltr; }
+.vis-block { padding: 8px 12px; border-radius: 12px; font-weight: 800; font-size: 18px; border: 1px solid transparent; }
+.vis-block.c0 { background: rgba(96,165,250,.16); border-color: rgba(96,165,250,.5); }
+.vis-block.c1 { background: rgba(251,191,36,.18); border-color: rgba(251,191,36,.55); }
+.vis-block.c2 { background: rgba(52,211,153,.16); border-color: rgba(52,211,153,.5); }
+.vis-block.c3 { background: rgba(244,114,182,.15); border-color: rgba(244,114,182,.5); }
+.vis-plus, .vis-punct { font-weight: 800; opacity: .6; }
+.vis-example { margin-top: 10px; font-size: 18px; font-weight: 700; direction: ltr; text-align: center; }
+.vis--fix { text-align: left; direction: ltr; }
+.vis-wrong { color: #f87171; text-decoration: line-through; font-size: 18px; font-weight: 600; }
+.vis-right { color: #34d399; font-size: 22px; font-weight: 800; margin-top: 6px; }
+.vis-tip { margin-top: 8px; font-size: 15px; opacity: .9; }
+.vis-ar { margin-top: 6px; font-size: 15px; opacity: .85; text-align: right; }
+.msg .vis.compact .vis-block { font-size: 14px; padding: 5px 9px; }
+.msg .vis.compact .vis-example, .msg .vis.compact .vis-wrong { font-size: 14px; }
+.msg .vis.compact .vis-right { font-size: 16px; }
+.msg .vis.compact .vis-tip, .msg .vis.compact .vis-ar { font-size: 13px; }
+.card .vis.compact .vis-block { font-size: 15px; }

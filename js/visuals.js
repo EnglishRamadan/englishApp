@@ -2,7 +2,7 @@
 // JSON reply ("visual"), and this module draws it with plain DOM (no images needed),
 // plus an optional real photo from Wikimedia Commons for concrete words.
 
-export const VISUAL_TYPES = ['scene', 'word', 'flow', 'compare', 'timeline', 'list'];
+export const VISUAL_TYPES = ['scene', 'word', 'flow', 'compare', 'timeline', 'list', 'formula', 'fix'];
 
 const str = (v, max = 40) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const emo = (v) => str(v, 16);
@@ -17,6 +17,8 @@ export function normalizeVisual(v) {
   if (t === 'word') { const w = str(v.word, 40); return w ? { type: t, word: w, emoji: emo(v.emoji), ar: str(v.ar, 60), photo: str(v.photo, 40) } : null; }
   if (t === 'flow') { const steps = arr(v.steps, 5).map(s => ({ emoji: emo(s.emoji), label: str(s.label, 24) })).filter(s => s.emoji || s.label); return steps.length >= 2 ? { type: t, title: str(v.title, 40), steps } : null; }
   if (t === 'list') { const items = arr(v.items, 4).map(s => ({ emoji: emo(s.emoji), label: str(s.label, 30) })).filter(s => s.label); return items.length ? { type: t, title: str(v.title, 40), items } : null; }
+  if (t === 'formula') { const blocks = arr(v.blocks, 6).map(b => str(b, 30)); return blocks.length ? { type: t, title: str(v.title, 40), blocks, example: str(v.example, 90) } : null; }
+  if (t === 'fix') { const right = str(v.right, 140); return right ? { type: t, wrong: str(v.wrong, 140), right, tip: str(v.tip, 90), ar: str(v.ar, 140) } : null; }
   if (t === 'compare') {
     const side = (s) => s && typeof s === 'object' ? { emoji: emo(s.emoji), label: str(s.label, 24), points: arr(s.points, 3).map(p => str(p, 30)) } : null;
     const left = side(v.left), right = side(v.right);
@@ -57,6 +59,16 @@ export function renderVisual(v, { getPhoto, compact = false } = {}) {
         img.src = p.url; fig.append(img, h('figcaption', '', '📷 Wikimedia Commons'));
       }).catch(() => {});
     }
+  } else if (v.type === 'formula') { // sentence pattern: blocks in order, with one example
+    const row = h('div', 'vis-formula');
+    v.blocks.forEach((b, i) => { const punct = /^[,?.]$/.test(b); if (i && !punct && !/^[,]$/.test(v.blocks[i - 1])) row.append(h('span', 'vis-plus', '+')); row.append(h('span', punct ? 'vis-punct' : `vis-block c${i % 4}`, b)); });
+    box.append(row);
+    if (v.example) box.append(h('div', 'vis-example', v.example));
+  } else if (v.type === 'fix') { // wrong sentence → right sentence
+    if (v.wrong) box.append(h('div', 'vis-wrong', '✗ ' + v.wrong));
+    box.append(h('div', 'vis-right', '✓ ' + v.right));
+    if (v.tip) box.append(h('div', 'vis-tip', '💡 ' + v.tip));
+    if (v.ar) { const ar = h('div', 'vis-ar', v.ar); ar.dir = 'rtl'; box.append(ar); }
   } else if (v.type === 'flow') {
     const row = h('div', 'vis-flow');
     v.steps.forEach((s, i) => {
