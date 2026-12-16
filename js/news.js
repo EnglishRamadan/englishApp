@@ -10,7 +10,30 @@ export const NEWS_DEFAULT_ACCOUNTS = [
   { handle: 'emollick.bsky.social', name: 'Ethan Mollick' },
   { handle: 'simonwillison.net', name: 'Simon Willison' },
 ];
-export const NEWS_SOURCES = { bsky: 'Bluesky', hn: 'Hacker News', devto: 'DEV', rss: 'RSS' };
+export const NEWS_DEFAULT_TOPICS_AR = 'الذكاء الاصطناعي, إدارة المنتجات, ريادة الأعمال, التقنية';
+export const NEWS_DEFAULT_FEEDS_AR = ['https://aitnews.com/feed/', 'https://www.tech-wd.com/wd/feed/'].join('\n'); // tech sites, to match the default topics
+export const NEWS_FEED_SUGGESTIONS_AR = [ // general news sites, one tap to add in the interests dialog
+  { name: 'الجزيرة', url: 'https://www.aljazeera.net/aljazeerarss/a7c186be-1baa-4bd4-9d80-a84db769f779/73d0e1b4-532f-45ef-b135-bfdff8b8cab9' },
+  { name: 'BBC عربي', url: 'https://feeds.bbci.co.uk/arabic/rss.xml' },
+  { name: 'الشرق الأوسط', url: 'https://aawsat.com/feed' },
+  { name: 'CNN بالعربية', url: 'https://arabic.cnn.com/api/v1/rss/rss.xml' },
+  { name: 'فرانس 24', url: 'https://www.france24.com/ar/rss' },
+];
+export const NEWS_SOURCES = { bsky: 'Bluesky', hn: 'Hacker News', devto: 'DEV', rss: 'RSS', web: 'بحث الأخبار' };
+// Arabic or not: decides the text direction and which language filter a post belongs to
+export function isArabic(t) { const s = String(t || ''); const ar = (s.match(/[\u0600-\u06FF]/g) || []).length; const la = (s.match(/[A-Za-z]/g) || []).length; return ar > 0 && ar >= la * 0.4; }
+const AR_STOP = new Set('في من على إلى الى عن مع هذا هذه ذلك تلك التي الذي الذين أن ان إن كان كانت يكون بعد قبل حتى بين كل ما لا لم لن هو هي هم أو او ثم قد عند منذ خلال حول ضد غير أكثر اكثر أول اول اليوم أمس عام عبر بسبب حيث كما لكن ليس وفق نحو أي اي هناك هنا جدا فقط أيضا ايضا بشأن وذلك وهو وهي لدى ضمن دون أحد إذا اذا عاما جديد جديدة تم بها به له لها فيها فيه عليه عليها'.split(' '));
+const EN_STOP = new Set('the and for with your you this that are how what why when from its can not all more new best top about into these those will just have make like really every should could would than then there their them they which while most much many some such very only also know need want after over says said amid been were was has had his her our out who but'.split(' '));
+// the words of a post that are worth learning preferences from (Arabic and English)
+export function newsWords(t) {
+  const out = new Set();
+  for (let w of String(t || '').toLowerCase().replace(/[\u064B-\u0652\u0640]/g, '').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/)) {
+    if (/[\u0600-\u06FF]/.test(w)) { w = w.replace(/^(وال|بال|لل|ال)/, '').replace(/[أإآ]/g, 'ا'); if (w.length >= 3 && !AR_STOP.has(w)) out.add(w); }
+    else if (w.length >= 4 && !EN_STOP.has(w)) out.add(w);
+  }
+  return [...out];
+}
+const favicon = (h) => h ? `https://icons.duckduckgo.com/ip3/${h}.ico` : '';
 const BSKY = 'https://public.api.bsky.app/xrpc/';
 const BSKY_SEARCH = 'https://api.bsky.app/xrpc/'; // post search is not served by the public host
 const BAD_LABELS = new Set(['porn', 'sexual', 'nudity', 'graphic-media', 'gore', '!hide', '!warn', 'spam']);
@@ -32,12 +55,13 @@ const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } 
 const noTrack = (u) => { try { const x = new URL(u); [...x.searchParams.keys()].filter(k => /^utm_|^ref$|^fbclid$/.test(k)).forEach(k => x.searchParams.delete(k)); return x.toString(); } catch { return u || ''; } };
 
 // ---- Bluesky ----
-function bskyPost(p, extra = {}) {
+function bskyPost(p, extra = {}, want = '') {
   if (!p?.record?.text && !p?.embed) return null;
   const labels = [...(p.labels || []), ...(p.author?.labels || [])].map(l => l.val);
   if (labels.some(v => BAD_LABELS.has(v))) return null;
   const langs = p.record.langs || [];
-  if (langs.length && !langs.some(l => /^en/i.test(l))) return null;
+  if (want && langs.length && !langs.some(l => new RegExp('^' + want, 'i').test(l))) return null;
+  if (want && isArabic(p.record.text) !== (want === 'ar')) return null;
   const e = p.embed || {}; const ext = e.external || e.media?.external;
   const imgs = e.images || e.media?.images || [];
   const rkey = String(p.uri || '').split('/').pop();
@@ -46,16 +70,16 @@ function bskyPost(p, extra = {}) {
     text: clean(p.record.text, 800), url: `https://bsky.app/profile/${p.author?.handle}/post/${rkey}`,
     link: ext ? { url: noTrack(ext.uri), title: clean(ext.title, 160), desc: clean(ext.description, 220), thumb: ext.thumb || '', host: host(ext.uri) } : null,
     image: imgs[0]?.thumb || '', at: Date.parse(p.record.createdAt || p.indexedAt) || Date.now(),
-    likes: p.likeCount || 0, replies: p.replyCount || 0, reposts: p.repostCount || 0, ...extra,
+    likes: p.likeCount || 0, replies: p.replyCount || 0, reposts: p.repostCount || 0, lang: isArabic(p.record.text) ? 'ar' : 'en', ...extra,
   };
 }
-export async function bskySearch(topic, { cursor = '', days = 4 } = {}) {
+export async function bskySearch(topic, { cursor = '', days = 4, lang = 'en' } = {}) {
   const u = new URL(BSKY_SEARCH + 'app.bsky.feed.searchPosts');
-  u.searchParams.set('q', topic); u.searchParams.set('limit', '25'); u.searchParams.set('sort', 'top'); u.searchParams.set('lang', 'en');
+  u.searchParams.set('q', topic); u.searchParams.set('limit', '25'); u.searchParams.set('sort', 'top'); u.searchParams.set('lang', lang);
   u.searchParams.set('since', new Date(Date.now() - days * 864e5).toISOString());
   if (cursor) u.searchParams.set('cursor', cursor);
   const d = await getJSON(u);
-  return { cursor: d.cursor || '', posts: (d.posts || []).filter(p => !p.record?.reply).map(p => bskyPost(p, { topic })).filter(Boolean) };
+  return { cursor: d.cursor || '', posts: (d.posts || []).filter(p => !p.record?.reply).map(p => bskyPost(p, { topic }, lang)).filter(Boolean) };
 }
 export async function bskyAuthor(handle, { cursor = '' } = {}) {
   const u = new URL(BSKY + 'app.bsky.feed.getAuthorFeed');
@@ -83,7 +107,7 @@ export async function hnSearch(topic, { page = 0, days = 7 } = {}) {
       const hn = `https://news.ycombinator.com/item?id=${h.objectID}`;
       return { id: 'hn:' + h.objectID, src: 'hn', author: 'Hacker News', handle: h.author || '', authorKey: 'hn', avatar: '', text: clean(h.title, 300), url: hn,
         link: h.url ? { url: h.url, title: '', desc: clean(h.story_text, 200), thumb: '', host: host(h.url) } : (h.story_text ? { url: hn, title: '', desc: clean(h.story_text, 220), thumb: '', host: 'news.ycombinator.com' } : null),
-        image: '', at: (h.created_at_i || 0) * 1000, likes: h.points || 0, replies: h.num_comments || 0, reposts: 0, topic };
+        image: '', at: (h.created_at_i || 0) * 1000, likes: h.points || 0, replies: h.num_comments || 0, reposts: 0, lang: 'en', topic };
     }),
   };
 }
@@ -93,27 +117,46 @@ export async function devtoTop(topic) {
   const tag = DEV_TAGS[topic] || (/^[a-z0-9]+$/.test(topic) ? topic : ''); if (!tag) return { cursor: '', posts: [] };
   const d = await getJSON(`https://dev.to/api/articles?tag=${encodeURIComponent(tag)}&top=7&per_page=10`);
   return { cursor: '', posts: (Array.isArray(d) ? d : []).map(a => ({ id: 'devto:' + a.id, src: 'devto', author: a.user?.name || 'DEV', handle: a.user?.username || '', authorKey: 'devto:' + (a.user?.username || ''), avatar: a.user?.profile_image_90 || '', text: clean(a.title, 300), url: a.url,
-    link: { url: a.url, title: '', desc: clean(a.description, 220), thumb: a.cover_image || a.social_image || '', host: 'dev.to' }, image: '', at: Date.parse(a.published_at) || Date.now(), likes: a.public_reactions_count || 0, replies: a.comments_count || 0, reposts: 0, topic })) };
+    link: { url: a.url, title: '', desc: clean(a.description, 220), thumb: a.cover_image || a.social_image || '', host: 'dev.to' }, image: '', at: Date.parse(a.published_at) || Date.now(), likes: a.public_reactions_count || 0, replies: a.comments_count || 0, reposts: 0, lang: 'en', topic })) };
 }
 
 // ---- any RSS feed, through the rss2json bridge (the feed itself does not allow browsers) ----
-export async function rssFeed(feedUrl) {
+const rssDate = (d) => Date.parse(String(d || '').replace(' ', 'T') + 'Z') || Date.parse(d) || Date.now();
+async function rss2json(feedUrl) {
   const d = await getJSON('https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(feedUrl), 15000);
   if (d.status !== 'ok') throw new Error(d.message || 'RSS error');
-  const name = clean(d.feed?.title, 60) || host(feedUrl);
-  return { cursor: '', posts: (d.items || []).slice(0, 12).map(i => ({ id: 'rss:' + (i.guid || i.link), src: 'rss', author: name, handle: host(i.link || feedUrl), authorKey: 'rss:' + host(feedUrl), avatar: d.feed?.image || '', text: clean(i.title, 300), url: i.link,
-    link: { url: i.link, title: '', desc: clean(i.description, 220), thumb: i.thumbnail || i.enclosure?.link || '', host: host(i.link) }, image: '', at: Date.parse(String(i.pubDate || '').replace(' ', 'T') + 'Z') || Date.now(), likes: 0, replies: 0, reposts: 0, following: true })) };
+  return d;
+}
+export async function rssFeed(feedUrl) {
+  const d = await rss2json(feedUrl);
+  const site = host(d.feed?.link || feedUrl); const name = clean(d.feed?.title, 60) || site;
+  return { cursor: '', posts: (d.items || []).slice(0, 12).map(i => { const text = clean(i.title, 300); return { id: 'rss:' + (i.link || i.guid), src: 'rss', author: name, handle: site, authorKey: 'rss:' + host(feedUrl), avatar: d.feed?.image || favicon(site), text, url: i.link,
+    link: { url: i.link, title: '', desc: clean(i.description, 220), thumb: i.thumbnail || i.enclosure?.link || '', host: host(i.link) }, image: '', at: rssDate(i.pubDate), likes: 0, replies: 0, reposts: 0, lang: isArabic(text) ? 'ar' : 'en', following: true }; }) };
+}
+// ---- news search by topic (Bing News RSS through the same bridge): this is where Arabic news by interest comes from ----
+export async function webNews(topic, { lang = 'ar' } = {}) {
+  const d = await rss2json(`https://www.bing.com/news/search?q=${encodeURIComponent(topic)}&format=rss&setlang=${lang}&qft=${encodeURIComponent('sortbydate="1"')}`);
+  return { cursor: '', posts: (d.items || []).slice(0, 12).map(i => {
+    let url = i.link || ''; try { url = new URL(url).searchParams.get('url') || url; } catch {}
+    const site = host(url); const text = clean(i.title, 300);
+    return { id: 'web:' + (i.guid || url), src: 'web', author: site || 'News', handle: '', authorKey: 'web:' + site, avatar: favicon(site), text, url,
+      link: { url, title: '', desc: clean(i.description, 220), thumb: i.thumbnail || '', host: site }, image: '', at: rssDate(i.pubDate), likes: 0, replies: 0, reposts: 0, lang: isArabic(text) ? 'ar' : 'en', topic };
+  }).filter(p => p.text && (lang !== 'ar' || p.lang === 'ar')) };
 }
 
 // One round of everything. `cursors` (from the previous round) asks for the next pages instead.
 // Returns { posts, cursors, errors, asked }: a source that fails never blocks the others.
-export async function loadNews({ topics = [], accounts = [], feeds = [], extra = [], cursors = null } = {}) {
+export async function loadNews({ topics = [], topicsAr = [], accounts = [], feeds = [], extra = [], cursors = null } = {}) {
   const jobs = [];
   const add = (key, run) => { if (!cursors || cursors[key]) jobs.push({ key, run: () => run(cursors ? cursors[key] : '') }); };
   for (const t of [...topics, ...extra]) {
     add('bs:' + t, (c) => bskySearch(t, { cursor: c }));
     add('hn:' + t, (c) => hnSearch(t, { page: Number(c) || 0 }));
     if (!cursors) add('dev:' + t, () => devtoTop(t));
+  }
+  for (const t of topicsAr) {
+    if (!cursors) add('web:' + t, () => webNews(t, { lang: 'ar' }));
+    add('bsa:' + t, (c) => bskySearch(t, { cursor: c, days: 10, lang: 'ar' }));
   }
   for (const a of accounts) add('ba:' + a.handle, (c) => bskyAuthor(a.handle, { cursor: c }));
   if (!cursors) for (const f of feeds) add('rss:' + f, () => rssFeed(f));
@@ -127,7 +170,7 @@ export async function loadNews({ topics = [], accounts = [], feeds = [], extra =
 export function dedupe(posts, seen = new Set()) {
   const out = [];
   for (const p of posts) {
-    const keys = [p.id, p.link?.url ? 'u:' + p.link.url.replace(/[#?].*$/, '').replace(/\/$/, '') : '', 't:' + p.text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 80)].filter(k => k.length > 4);
+    const keys = [p.id, p.link?.url ? 'u:' + p.link.url.replace(/[#?].*$/, '').replace(/\/$/, '') : '', 't:' + p.text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().slice(0, 80)].filter(k => k.length > 6);
     if (keys.some(k => seen.has(k))) continue;
     keys.forEach(k => seen.add(k)); out.push(p);
   }
@@ -135,14 +178,16 @@ export function dedupe(posts, seen = new Set()) {
 }
 
 // "For you" order: fresh + popular + matches what you liked before, with authors spread out.
-export function rankNews(posts, { prefs = {}, words = () => [], now = Date.now() } = {}) {
+export function rankNews(posts, { prefs = {}, words = () => [], topicWords = null, now = Date.now() } = {}) {
   const authors = prefs.authors || {}; const kw = prefs.keywords || {};
   const scored = posts.map(p => {
     const hours = Math.max(0, (now - p.at) / 36e5);
     let s = 10 * Math.exp(-hours / (p.src === 'bsky' ? 30 : 60)) + Math.min(4, Math.log10(1 + p.likes + 2 * p.replies + p.reposts) * 1.3);
-    if (p.following) s += 2; if (p.topic) s += 1;
+    if (p.following) s += p.src === 'rss' ? 1 : 2; if (p.topic) s += 1.5;
     s += (authors[p.authorKey]?.score || 0) * 0.8;
-    s += Math.max(-4, Math.min(5, words(`${p.text} ${p.link?.title || ''}`).reduce((a, w) => a + (kw[w] || 0), 0) * 0.4));
+    const ws = words(`${p.text} ${p.link?.title || ''}`);
+    s += Math.max(-4, Math.min(5, ws.reduce((a, w) => a + (kw[w] || 0), 0) * 0.4));
+    if (topicWords && !p.topic && ws.some(w => topicWords.has(w))) s += 1.5; // a followed source writing about one of your topics
     return { p, s };
   }).sort((a, b) => b.s - a.s);
   // no more than two posts in a row from the same author

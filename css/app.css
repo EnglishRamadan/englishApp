@@ -471,11 +471,14 @@ textarea.input { resize: none; max-height: 120px; }
 .news-head .muted { flex: 0 2 auto; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
 .news-head .muted:nth-of-type(2), .news-src { flex: none; }
 .news-src { margin-inline-start: auto; font-size: 13px; }
-.news-text { font-size: 16px; line-height: 1.45; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.news-text { font-size: 16px; line-height: 1.45; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; text-align: start; }
+.news-post.rtl { direction: rtl; }
+.news-post.rtl .news-body { text-align: right; }
+.news-post.rtl .news-text { font-size: 17px; line-height: 1.6; }
 .news-img { display: block; width: 100%; max-height: 300px; object-fit: cover; border-radius: 14px; margin-top: 8px; border: 1px solid var(--line); cursor: pointer; }
 .news-link { margin-top: 8px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; cursor: pointer; background: var(--card); }
 .news-link img { display: block; width: 100%; aspect-ratio: 1.91 / 1; object-fit: cover; background: var(--line); }
-.news-link-txt { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; text-align: left; }
+.news-link-txt { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; text-align: start; }
 .news-link-txt b { font-size: 14px; line-height: 1.3; }
 .news-link-txt span { font-size: 13px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .news-actions { display: flex; align-items: center; justify-content: space-between; margin: 6px -6px 0; }

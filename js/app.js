@@ -1,6 +1,6 @@
 import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt, capsulesPrompt, visualRules, drillItemsPrompt, drillJudgePrompt } from './prompts.js';
 import { renderVisual, makePhotoFinder } from './visuals.js';
-import { NEWS_DEFAULT_TOPICS, NEWS_DEFAULT_ACCOUNTS, NEWS_SOURCES, parseTopics, parseFeeds, loadNews, dedupe, rankNews, timeAgo, bskyFindAccounts } from './news.js';
+import { NEWS_DEFAULT_TOPICS, NEWS_DEFAULT_TOPICS_AR, NEWS_DEFAULT_FEEDS_AR, NEWS_FEED_SUGGESTIONS_AR, NEWS_DEFAULT_ACCOUNTS, NEWS_SOURCES, parseTopics, parseFeeds, loadNews, dedupe, rankNews, timeAgo, bskyFindAccounts, isArabic, newsWords } from './news.js';
 import { SB_UNITS, SB_STAGES, SB_PASS, sbUnitById, nextSbUnit, sbScenario } from './sentences.js';
 import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
 import { AIPM, aiUnitById, nextAiUnit } from './aipm.js';
@@ -12,7 +12,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.7.0';
+const VERSION = '2.8.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -2359,7 +2359,10 @@ async function loadCapsules() {
 // ---------- news timeline (a Twitter-like page of posts that match your interests) ----------
 const news = { posts: [], cursors: {}, extra: [], tab: 'foryou', loading: false, key: '', at: 0, errors: [], seen: new Set(), shown: 0 };
 const NEWS_TTL = 20 * 60000;
-const SRC_ICON = { bsky: '🦋', hn: '🟧', devto: '👩‍💻', rss: '📡' };
+const SRC_ICON = { bsky: '🦋', hn: '🟧', devto: '👩‍💻', rss: '📡', web: '🌐' };
+const NEWS_LANGS = { ar: 'عربي', both: 'عربي + English', en: 'English' };
+const NEWS_LANG_SHORT = { ar: 'ع', both: 'ع+E', en: 'EN' };
+function newsLang() { return NEWS_LANGS[store.settings.newsLang] ? store.settings.newsLang : 'ar'; }
 function newsPrefs() { const p = store.getExtra('newsPrefs') || {}; return { authors: p.authors || {}, keywords: p.keywords || {}, liked: p.liked || [], hidden: p.hidden || [], muted: p.muted || [], saved: p.saved || [] }; }
 function saveNewsPrefs(p) {
   p.keywords = Object.fromEntries(Object.entries(p.keywords).filter(x => x[1]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 80));
@@ -2370,20 +2373,27 @@ function saveNewsPrefs(p) {
 function newsBump(post, authorDelta, kwDelta) {
   const p = newsPrefs();
   const a = p.authors[post.authorKey] || { name: post.author, score: 0 }; a.name = post.author; a.score = Math.round((a.score + authorDelta) * 10) / 10; p.authors[post.authorKey] = a;
-  if (kwDelta) titleWords(`${post.text} ${post.link?.title || ''}`).slice(0, 12).forEach(w => { p.keywords[w] = Math.round(((p.keywords[w] || 0) + kwDelta) * 10) / 10; });
+  if (kwDelta) newsWords(`${post.text} ${post.link?.title || ''}`).slice(0, 12).forEach(w => { p.keywords[w] = Math.round(((p.keywords[w] || 0) + kwDelta) * 10) / 10; });
   saveNewsPrefs(p);
 }
-function newsTopicList() { return parseTopics(store.settings.newsTopics ?? NEWS_DEFAULT_TOPICS); }
-function newsAccounts() { const a = store.getExtra('newsAccounts'); return Array.isArray(a) ? a : NEWS_DEFAULT_ACCOUNTS; }
+function newsTopicList() { return newsLang() === 'ar' ? [] : parseTopics(store.settings.newsTopics ?? NEWS_DEFAULT_TOPICS); }
+function newsTopicListAr() { return newsLang() === 'en' ? [] : parseTopics(store.settings.newsTopicsAr ?? NEWS_DEFAULT_TOPICS_AR); }
+// the default accounts post in English, so they are skipped while the page is Arabic only
+function newsAccounts() { const a = store.getExtra('newsAccounts'); return Array.isArray(a) ? a : newsLang() === 'ar' ? [] : NEWS_DEFAULT_ACCOUNTS; }
+function newsFeedList() { return [...new Set([...parseFeeds(store.settings.newsFeeds), ...(newsLang() === 'en' ? [] : parseFeeds(store.settings.newsFeedsAr ?? NEWS_DEFAULT_FEEDS_AR))])]; }
+const newsLangOk = (x) => newsLang() === 'both' || (x.lang || 'en') === newsLang();
 // What you liked most becomes an extra search, so the page drifts toward your taste.
-function newsExtraQueries(topics) {
-  const used = new Set(topics.join(' ').split(/\s+/));
-  return Object.entries(newsPrefs().keywords).filter(([w, s]) => s >= 6 && !used.has(w)).sort((a, b) => b[1] - a[1]).slice(0, 2).map(x => x[0]);
+function newsExtraQueries(topics, arabic = false) {
+  if (!topics.length) return [];
+  const used = new Set(newsWords(topics.join(' ')));
+  return Object.entries(newsPrefs().keywords).filter(([w, s]) => s >= 6 && !used.has(w) && isArabic(w) === arabic).sort((a, b) => b[1] - a[1]).slice(0, 2).map(x => x[0]);
 }
-function newsKey() { return JSON.stringify([newsTopicList(), newsAccounts().map(a => a.handle), parseFeeds(store.settings.newsFeeds)]); }
+function newsKey() { return JSON.stringify([newsLang(), newsTopicList(), newsTopicListAr(), newsAccounts().map(a => a.handle), newsFeedList()]); }
 
 function renderNews() {
-  const topics = newsTopicList();
+  const topics = [...newsTopicListAr(), ...newsTopicList()];
+  const lb = $('#news-lang'); lb.textContent = NEWS_LANG_SHORT[newsLang()];
+  lb.onclick = () => { const order = ['ar', 'both', 'en']; const next = order[(order.indexOf(newsLang()) + 1) % 3]; store.setSettings({ newsLang: next }); news.tab = 'foryou'; news.shown = 0; toast('لغة الأخبار: ' + NEWS_LANGS[next], 1500); renderNews(); };
   const tabs = $('#news-tabs'); tabs.innerHTML = '';
   const tab = (id, label) => tabs.append(el('button', { class: 'chip' + (news.tab === id ? ' active' : ''), onclick: () => { news.tab = id; news.shown = 0; renderNews(); window.scrollTo(0, 0); } }, label));
   if (news.tab.startsWith('t:') && !topics.includes(news.tab.slice(2))) news.tab = 'foryou';
@@ -2403,16 +2413,16 @@ async function newsLoad(more = false) {
   if (news.loading) return;
   if (more && !Object.keys(news.cursors).length) return;
   news.loading = true;
-  const key = newsKey(); const topics = newsTopicList();
-  if (!more) news.extra = newsExtraQueries(topics);
+  const key = newsKey(); const topics = newsTopicList(); const topicsAr = newsTopicListAr();
+  if (!more) { news.extra = newsExtraQueries(topics); news.extraAr = newsExtraQueries(topicsAr, true); }
   newsStatus(more ? '' : '⏳ بجيب آخر الأخبار…');
   try {
-    const r = await loadNews({ topics, accounts: newsAccounts(), feeds: parseFeeds(store.settings.newsFeeds), extra: news.extra, cursors: more ? news.cursors : null });
+    const r = await loadNews({ topics, topicsAr: [...topicsAr, ...(news.extraAr || [])], accounts: newsAccounts(), feeds: newsFeedList(), extra: news.extra, cursors: more ? news.cursors : null });
     if (key !== newsKey()) return; // interests changed while loading
     const p = newsPrefs(); const hidden = new Set(p.hidden), muted = new Set(p.muted);
     if (!more && !r.posts.length && news.posts.length) { news.errors = r.errors; newsStatus('⚠️ مفيش اتصال بالمصادر دلوقتي — دي آخر نسخة محفوظة.'); return; }
     if (!more) news.seen = new Set();
-    const fresh = rankNews(dedupe(r.posts, news.seen).filter(x => !hidden.has(x.id) && !muted.has(x.authorKey)), { prefs: p, words: titleWords });
+    const fresh = rankNews(dedupe(r.posts.filter(newsLangOk), news.seen).filter(x => !hidden.has(x.id) && !muted.has(x.authorKey)), { prefs: p, words: newsWords, topicWords: new Set(newsWords([...topics, ...topicsAr].join(' '))) });
     if (more) news.posts.push(...fresh); else { news.posts = fresh; news.shown = 0; news.at = Date.now(); }
     news.cursors = r.cursors; news.errors = r.errors;
     store.setExtra('newsCache', { key, at: news.at, posts: news.posts.slice(0, 120) });
@@ -2456,7 +2466,10 @@ window.addEventListener('scroll', () => { // only a real scroll asks for more, s
 function newsCard(x, p = newsPrefs()) {
   const liked = p.liked.includes(x.id); const saved = p.saved.some(s => s.id === x.id);
   const open = (url) => { newsBump(x, 0.5, 0.3); window.open(url, '_blank', 'noopener'); };
-  const av = x.avatar ? el('img', { class: 'news-av', src: x.avatar, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : el('div', { class: 'news-av ph', text: SRC_ICON[x.src] || '📰' });
+  const ar = (x.lang || (isArabic(x.text) ? 'ar' : 'en')) === 'ar';
+  const ph = () => el('div', { class: 'news-av ph', text: SRC_ICON[x.src] || '📰' });
+  const av = x.avatar ? el('img', { class: 'news-av', src: x.avatar, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : ph();
+  if (x.avatar) av.addEventListener('error', () => av.replaceWith(ph()), { once: true });
   const body = el('div', { class: 'grow news-body' });
   body.append(el('div', { class: 'news-head' }, [
     el('b', { text: x.author, dir: 'auto' }),
@@ -2470,10 +2483,10 @@ function newsCard(x, p = newsPrefs()) {
     const title = x.link.title && x.link.title !== x.text ? x.link.title : '';
     body.append(el('div', { class: 'news-link', onclick: () => open(x.link.url) }, [
       x.link.thumb ? el('img', { src: x.link.thumb, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : null,
-      el('div', { class: 'news-link-txt', dir: 'ltr' }, [title ? el('b', { text: title }) : null, x.link.desc ? el('span', { text: x.link.desc }) : null, el('small', { class: 'muted', text: '🔗 ' + x.link.host })]),
+      el('div', { class: 'news-link-txt', dir: 'auto' }, [title ? el('b', { text: title }) : null, x.link.desc ? el('span', { text: x.link.desc }) : null, el('small', { class: 'muted', text: '🔗 ' + x.link.host })]),
     ]));
   }
-  const wrap = el('article', { class: 'news-post', 'data-id': x.id }, [av, body]);
+  const wrap = el('article', { class: 'news-post' + (ar ? ' rtl' : ''), 'data-id': x.id }, [av, body]);
   const likeBtn = el('button', { title: 'عجبني', class: liked ? 'on' : '', onclick: () => {
     const q = newsPrefs(); const was = q.liked.includes(x.id);
     q.liked = was ? q.liked.filter(i => i !== x.id) : [...q.liked, x.id]; saveNewsPrefs(q); newsBump(x, was ? -3 : 3, was ? -2 : 2);
@@ -2486,8 +2499,8 @@ function newsCard(x, p = newsPrefs()) {
   } }, '🔖');
   body.append(el('div', { class: 'news-actions' }, [
     el('button', { class: 'talk', title: 'ناقش الخبر مع المدرّب', onclick: () => { newsBump(x, 1, 0.5); startSession(newsScenario(x)); } }, [el('span', { text: '💬' }), el('small', { text: 'ناقش' })]),
-    el('button', { title: 'ترجمة وكلمات', onclick: () => newsExplain(x) }, [el('span', { text: '🌐' }), el('small', { text: 'اشرح' })]),
-    speech.canSpeak() ? el('button', { title: 'اسمع', onclick: () => { speech.stopSpeaking(); speech.speak(x.text, { rate: store.settings.ttsRate }).catch(() => {}); } }, '🔊') : null,
+    el('button', { title: 'ترجمة وكلمات', onclick: () => newsExplain(x) }, [el('span', { text: '🌐' }), el('small', { text: ar ? 'بالإنجليزي' : 'اشرح' })]),
+    speech.canSpeak() ? el('button', { title: 'اسمع', onclick: () => { if (ar && !speech.canSpeakArabic()) { toast('مفيش صوت عربي في المتصفح ده. فعّل المحرك السحابي من الإعدادات.', 3000); return; } speech.stopSpeaking(); speech.speak(x.text, ar ? { lang: 'ar', rate: 1 } : { rate: store.settings.ttsRate }).catch(() => {}); } }, '🔊') : null,
     likeBtn, saveBtn,
     el('button', { title: 'مش مهتم', onclick: () => newsHide(x, wrap) }, '🚫'),
     el('button', { title: 'افتح المصدر', onclick: () => open(x.url) }, '↗'),
@@ -2508,6 +2521,9 @@ function newsHide(x, node) {
 function newsScenario(x) {
   const short = normSpace(x.link?.title || x.text).slice(0, 60);
   const post = normSpace(`${x.text}${x.link?.title && x.link.title !== x.text ? ' — ' + x.link.title : ''}${x.link?.desc ? ' — ' + x.link.desc : ''}`).slice(0, 900);
+  if (isArabic(x.text)) return { id: 'news', emoji: '📰', title: 'News: an Arabic story, told in English', ar: 'احكي الخبر بالإنجليزي', level: store.settings.level, kind: 'news',
+    role: 'a friendly colleague who does not read Arabic and wants to hear about this news', learnerRole: 'yourself',
+    description: `The learner has just read a news post in Arabic and practises telling it in English. You speak ONLY English. Start by saying you heard there is news about the topic (name the topic in English in one short sentence) and ask the learner to tell you what happened. Then ask follow-up questions: why it matters, what they think, how it affects their work. When the learner lacks an English word for something in the post, give it. Do not invent facts beyond the post. THE POST (Arabic, by ${x.author}): "${post}"` };
   return { id: 'news', emoji: '📰', title: `News: ${short}`, ar: 'ناقش الخبر', level: store.settings.level, kind: 'news',
     role: 'a friendly colleague who has read the same news post', learnerRole: 'yourself',
     description: `A conversation about one news post. Start by saying in one simple sentence what the post is about, then ask the learner what they think. Later ask how it relates to their work, and whether they agree. Explain any hard word from the post in simple English when it helps. Do not invent facts beyond the post. THE POST (by ${x.author}): "${post}"` };
@@ -2516,16 +2532,17 @@ function newsScenario(x) {
 async function newsExplain(x) {
   if (!providerReady()) { toast('اضبط مزوّد الذكاء الاصطناعي من الإعدادات الأول', 3000); return; }
   const text = normSpace(`${x.text}${x.link?.title && x.link.title !== x.text ? '. ' + x.link.title : ''}${x.link?.desc ? '. ' + x.link.desc : ''}`).slice(0, 900);
-  const body = el('div', {}, [el('p', { class: 'muted small', dir: 'ltr', style: 'text-align:left', text }), el('p', { class: 'muted', text: '⏳ بشرح…' })]);
-  modal({ title: 'شرح الخبر', body });
+  const arPost = isArabic(text);
+  const body = el('div', {}, [el('p', { class: 'muted small', dir: 'auto', style: 'text-align:start', text }), el('p', { class: 'muted', text: '⏳ بشرح…' })]);
+  modal({ title: arPost ? 'الخبر بالإنجليزي' : 'شرح الخبر', body });
   try {
     const lv = LEVELS[store.settings.level] || LEVELS.intermediate;
-    const data = extractJSON(await ask({ system: `You help an Arabic-speaking English learner (level: ${lv.en}) read a news post. Reply ONLY with JSON: {"ar": "<natural Arabic translation (Egyptian is fine)>", "simple": "<the same idea in 1-2 short, easy English sentences>", "words": [{"word": "<useful word or phrase from the post, base form>", "meaning": "<Arabic meaning>", "example": "<short English example sentence>"}]} with 2 to 4 words that are worth learning at this level.`, messages: [{ role: 'user', content: text }] }));
+    const data = extractJSON(await ask({ system: arPost ? `You help an Arabic-speaking English learner (level: ${lv.en}) learn how to talk about an Arabic news post in English. Reply ONLY with JSON: {"ar": "<a natural English version of the post, as a journalist would write it>", "simple": "<how the learner could tell this news to a colleague in 1-2 short, easy English sentences>", "words": [{"word": "<useful English word or phrase needed to talk about this news>", "meaning": "<its Arabic meaning, using the wording of the post>", "example": "<short English example sentence>"}]} with 2 to 4 words that are worth learning at this level.` : `You help an Arabic-speaking English learner (level: ${lv.en}) read a news post. Reply ONLY with JSON: {"ar": "<natural Arabic translation (Egyptian is fine)>", "simple": "<the same idea in 1-2 short, easy English sentences>", "words": [{"word": "<useful word or phrase from the post, base form>", "meaning": "<Arabic meaning>", "example": "<short English example sentence>"}]} with 2 to 4 words that are worth learning at this level.`, messages: [{ role: 'user', content: text }] }));
     if (!data?.ar) throw new Error('رد غير متوقع من الموديل');
     newsBump(x, 0.5, 0.3);
     body.lastChild.remove();
-    body.append(el('p', { text: data.ar }));
-    if (data.simple) body.append(el('div', { class: 'eyebrow', text: '🪶 بإنجليزي أبسط' }), el('p', { dir: 'ltr', style: 'text-align:left', text: String(data.simple) }));
+    body.append(el('p', { dir: 'auto', style: 'text-align:start', text: data.ar }));
+    if (data.simple) body.append(el('div', { class: 'eyebrow', text: arPost ? '🗣️ قولها كده لزميلك' : '🪶 بإنجليزي أبسط' }), el('p', { dir: 'ltr', style: 'text-align:left', text: String(data.simple) }));
     const words = (Array.isArray(data.words) ? data.words : []).filter(w => w?.word && w?.meaning).slice(0, 4);
     if (words.length) {
       body.append(el('div', { class: 'eyebrow', text: '🧠 كلمات تستاهل (دوس عشان تحفظها)' }));
@@ -2537,7 +2554,13 @@ async function newsExplain(x) {
 }
 // ⚙️ interests: topics, accounts to follow, optional RSS feeds
 function newsInterests() {
-  let accounts = newsAccounts().slice();
+  let accounts = newsAccounts().slice(); const accounts0 = JSON.stringify(accounts);
+  let lang = newsLang();
+  const langBox = el('div', { class: 'chips', style: 'margin:0;padding:0' });
+  const drawLang = () => { langBox.innerHTML = ''; Object.entries(NEWS_LANGS).forEach(([k, v]) => langBox.append(el('button', { class: 'chip' + (lang === k ? ' active' : ''), onclick: () => { lang = k; drawLang(); } }, v))); };
+  drawLang();
+  const topicsAr = el('input', { class: 'input', dir: 'rtl', value: store.settings.newsTopicsAr ?? NEWS_DEFAULT_TOPICS_AR, placeholder: NEWS_DEFAULT_TOPICS_AR });
+  const feedsAr = el('textarea', { class: 'input', dir: 'ltr', rows: '3', placeholder: 'https://aitnews.com/feed/' }); feedsAr.value = store.settings.newsFeedsAr ?? NEWS_DEFAULT_FEEDS_AR;
   const topics = el('input', { class: 'input', dir: 'ltr', value: store.settings.newsTopics ?? NEWS_DEFAULT_TOPICS, placeholder: NEWS_DEFAULT_TOPICS });
   const feeds = el('textarea', { class: 'input', dir: 'ltr', rows: '2', placeholder: 'https://example.com/feed/' }); feeds.value = store.settings.newsFeeds || '';
   const accBox = el('div', { class: 'news-accounts' });
@@ -2556,16 +2579,20 @@ function newsInterests() {
   };
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter') find(); });
   const body = el('div', { class: 'news-form' }, [
-    el('label', { class: 'eyebrow', text: 'المواضيع اللي تهمك (بالإنجليزي، بينهم فاصلة)' }), topics,
+    el('label', { class: 'eyebrow', text: 'لغة الأخبار' }), langBox,
+    el('label', { class: 'eyebrow', text: 'مواضيعك بالعربي (بينهم فاصلة)' }), topicsAr,
+    el('label', { class: 'eyebrow', text: '📡 مواقع عربية بتابعها (رابط RSS في كل سطر)' }), feedsAr,
+    el('div', { class: 'news-accounts' }, [el('span', { class: 'muted small', text: 'ضيف بضغطة:' }), ...NEWS_FEED_SUGGESTIONS_AR.map(f => el('button', { class: 'chip', onclick: (e) => { if (!feedsAr.value.includes(f.url)) feedsAr.value = (feedsAr.value.trim() + '\n' + f.url).trim(); e.target.classList.add('active'); } }, '+ ' + f.name))]),
+    el('label', { class: 'eyebrow', text: 'مواضيعك بالإنجليزي (بينهم فاصلة)' }), topics,
     el('label', { class: 'eyebrow', text: '👥 حسابات بتابعها (على Bluesky)' }), accBox,
     el('div', { class: 'row gap' }, [q, el('button', { class: 'btn', onclick: find }, '🔍')]), results,
-    el('label', { class: 'eyebrow', text: '📡 روابط RSS لمواقع تحبها (اختياري، رابط في كل سطر)' }), feeds,
-    el('p', { class: 'muted small', text: 'المصادر: Bluesky (شبه تويتر ومفتوح)، Hacker News، DEV، وأي RSS. تويتر (X) وفيسبوك مش مدعومين: X بياخد فلوس على القراءة ومحتاج سيرفر، وفيسبوك مالوش طريقة رسمية لقراءة الفيد.' }),
+    el('label', { class: 'eyebrow', text: '📡 روابط RSS لمواقع تانية (اختياري، رابط في كل سطر)' }), feeds,
+    el('p', { class: 'muted small', text: 'المصادر: بحث الأخبار العربية بالموضوع، مواقع RSS، Bluesky (شبه تويتر ومفتوح)، Hacker News، و DEV. تويتر (X) وفيسبوك مش مدعومين: X بياخد فلوس على القراءة ومحتاج سيرفر، وفيسبوك مالوش طريقة رسمية لقراءة الفيد.' }),
   ]);
   modal({ title: '⚙️ اهتماماتي', body, actions: [
     { label: 'مسح التفضيلات', danger: true, onClick: () => { const p = newsPrefs(); store.setExtra('newsPrefs', { saved: p.saved }); toast('اتمسح اللي الصفحة اتعلمته (المحفوظ فضل)'); newsLoad(); } },
     { label: 'إلغاء' },
-    { label: 'حفظ وتحديث', primary: true, onClick: () => { store.setSettings({ newsTopics: topics.value, newsFeeds: feeds.value }); store.setExtra('newsAccounts', accounts); news.tab = 'foryou'; renderNews(); } },
+    { label: 'حفظ وتحديث', primary: true, onClick: () => { store.setSettings({ newsLang: lang, newsTopics: topics.value, newsFeeds: feeds.value, newsTopicsAr: topicsAr.value, newsFeedsAr: feedsAr.value }); if (JSON.stringify(accounts) !== accounts0) store.setExtra('newsAccounts', accounts); news.tab = 'foryou'; renderNews(); } },
   ] });
 }
 
