@@ -12,7 +12,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.9.0';
+const VERSION = '2.10.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -2381,11 +2381,17 @@ function newsTopicListAr() { return newsLang() === 'en' ? [] : parseTopics(store
 // the default accounts post in English, so they are skipped while the page is Arabic only
 function newsAccounts() { const a = store.getExtra('newsAccounts'); return Array.isArray(a) ? a : newsLang() === 'ar' ? [] : NEWS_DEFAULT_ACCOUNTS; }
 function newsFeedList() { return [...new Set([...parseFeeds(store.settings.newsFeeds), ...(newsLang() === 'en' ? [] : parseFeeds(store.settings.newsFeedsAr ?? NEWS_DEFAULT_FEEDS_AR))])]; }
-function newsSectionKeys() { const v = store.settings.newsSections; return (Array.isArray(v) ? v : Object.keys(NEWS_SECTIONS)).filter(k => NEWS_SECTIONS[k]); }
+// every section is on by default; a section added in a later version is on too, until you switch it off
+function newsSectionKeys() {
+  const all = Object.keys(NEWS_SECTIONS); const v = store.settings.newsSections;
+  if (!Array.isArray(v)) return all;
+  const seen = store.settings.newsSectionsSeen || ['football', 'politics'];
+  return all.filter(k => v.includes(k) || !seen.includes(k));
+}
 // sections resolved for the current language: [{ label, queries: [{ q, lang }], feeds }]
 function newsSectionList() {
   const langs = newsLang() === 'both' ? ['ar', 'en'] : [newsLang()];
-  return newsSectionKeys().map(k => ({ label: NEWS_SECTIONS[k].label, queries: langs.flatMap(l => NEWS_SECTIONS[k][l].queries.map(q => ({ q, lang: l }))), feeds: langs.flatMap(l => NEWS_SECTIONS[k][l].feeds) }));
+  return newsSectionKeys().map(k => ({ label: NEWS_SECTIONS[k].label, boost: NEWS_SECTIONS[k].boost || 0, queries: langs.flatMap(l => NEWS_SECTIONS[k][l].queries.map(q => ({ q, lang: l }))), feeds: langs.flatMap(l => NEWS_SECTIONS[k][l].feeds) }));
 }
 const newsLangOk = (x) => newsLang() === 'both' || (x.lang || 'en') === newsLang();
 // What you liked most becomes an extra search, so the page drifts toward your taste.
@@ -2429,7 +2435,7 @@ async function newsLoad(more = false) {
     const p = newsPrefs(); const hidden = new Set(p.hidden), muted = new Set(p.muted);
     if (!more && !r.posts.length && news.posts.length) { news.errors = r.errors; newsStatus('⚠️ مفيش اتصال بالمصادر دلوقتي — دي آخر نسخة محفوظة.'); return; }
     if (!more) news.seen = new Set();
-    const fresh = rankNews(dedupe(r.posts.filter(newsLangOk), news.seen).filter(x => !hidden.has(x.id) && !muted.has(x.authorKey)), { prefs: p, words: newsWords, topicWords: new Set(newsWords([...topics, ...topicsAr].join(' '))) });
+    const fresh = rankNews(dedupe(r.posts.filter(newsLangOk), news.seen).filter(x => !hidden.has(x.id) && !muted.has(x.authorKey)), { prefs: p, words: newsWords, topicWords: new Set(newsWords([...topics, ...topicsAr].join(' '))), boostWords: new Set(newsSectionKeys().flatMap(k => NEWS_SECTIONS[k].words || [])) });
     if (more) news.posts.push(...fresh); else { news.posts = fresh; news.shown = 0; news.at = Date.now(); }
     news.cursors = r.cursors; news.errors = r.errors;
     store.setExtra('newsCache', { key, at: news.at, posts: news.posts.slice(0, 120) });
@@ -2679,7 +2685,7 @@ function newsInterests() {
   modal({ title: '⚙️ اهتماماتي', body, actions: [
     { label: 'مسح التفضيلات', danger: true, onClick: () => { const p = newsPrefs(); store.setExtra('newsPrefs', { saved: p.saved }); toast('اتمسح اللي الصفحة اتعلمته (المحفوظ فضل)'); newsLoad(); } },
     { label: 'إلغاء' },
-    { label: 'حفظ وتحديث', primary: true, onClick: () => { store.setSettings({ newsLang: lang, newsSections: secs, newsTopics: topics.value, newsFeeds: feeds.value, newsTopicsAr: topicsAr.value, newsFeedsAr: feedsAr.value }); if (JSON.stringify(accounts) !== accounts0) store.setExtra('newsAccounts', accounts); news.tab = 'foryou'; renderNews(); } },
+    { label: 'حفظ وتحديث', primary: true, onClick: () => { store.setSettings({ newsLang: lang, newsSections: secs, newsSectionsSeen: Object.keys(NEWS_SECTIONS), newsTopics: topics.value, newsFeeds: feeds.value, newsTopicsAr: topicsAr.value, newsFeedsAr: feedsAr.value }); if (JSON.stringify(accounts) !== accounts0) store.setExtra('newsAccounts', accounts); news.tab = 'foryou'; renderNews(); } },
   ] });
 }
 

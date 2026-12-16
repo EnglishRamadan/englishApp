@@ -21,14 +21,20 @@ export const NEWS_FEED_SUGGESTIONS_AR = [ // general news sites, one tap to add 
 ];
 // Ready-made sections (each one is a tab): news searches + category feeds, per language.
 export const NEWS_SECTIONS = {
+  egypt: { label: '🇪🇬 مصر', boost: 1.5, words: ['مصر', 'مصري', 'مصرية', 'مصريين', 'قاهرة', 'egypt', 'egyptian', 'cairo'],
+    ar: { queries: ['أخبار مصر'], feeds: ['https://www.youm7.com/rss/SectionRss?SectionID=65', 'https://www.youm7.com/rss/SectionRss?SectionID=319', 'https://www.cairo24.com/rss.aspx', 'https://www.almasryalyoum.com/rss/rssfeeds'] },
+    en: { queries: [], feeds: ['https://egyptindependent.com/feed/', 'https://www.dailynewsegypt.com/feed/'] } },
+  saudi: { label: '🇸🇦 السعودية', boost: 1.5, words: ['سعودية', 'سعودي', 'سعوديين', 'رياض', 'مملكة', 'جدة', 'saudi', 'riyadh', 'jeddah'],
+    ar: { queries: ['أخبار السعودية'], feeds: ['https://sabq.org/rss.xml', 'https://aawsat.com/feed/gulf', 'https://www.alriyadh.com/section.main.xml', 'https://www.okaz.com.sa/rssFeed/0'] },
+    en: { queries: [], feeds: ['https://www.arabnews.com/rss.xml', 'https://saudigazette.com.sa/rssFeed/74'] } },
   football: { label: '⚽ كورة',
-    ar: { queries: ['كرة القدم'], feeds: ['https://arabic.cnn.com/api/v1/rss/sport/rss.xml', 'https://aawsat.com/feed/sports', 'https://www.france24.com/ar/%D8%B1%D9%8A%D8%A7%D8%B6%D8%A9/rss'] },
+    ar: { queries: ['كرة القدم', 'الدوري المصري', 'دوري روشن السعودي'], feeds: ['https://arabic.cnn.com/api/v1/rss/sport/rss.xml', 'https://aawsat.com/feed/sports', 'https://www.france24.com/ar/%D8%B1%D9%8A%D8%A7%D8%B6%D8%A9/rss'] },
     en: { queries: [], feeds: ['https://feeds.bbci.co.uk/sport/football/rss.xml'] } },
   politics: { label: '🏛️ سياسة',
     ar: { queries: [], feeds: ['https://feeds.bbci.co.uk/arabic/middleeast/rss.xml', 'https://arabic.cnn.com/api/v1/rss/middle-east/rss.xml', 'https://arabic.cnn.com/api/v1/rss/world/rss.xml', 'https://www.france24.com/ar/%D8%A7%D9%84%D8%B4%D8%B1%D9%82-%D8%A7%D9%84%D8%A3%D9%88%D8%B3%D8%B7/rss'] },
     en: { queries: [], feeds: ['https://feeds.bbci.co.uk/news/world/rss.xml', 'https://feeds.bbci.co.uk/news/politics/rss.xml'] } },
 };
-const FEED_NAMES = { 'arabic.cnn.com': 'CNN بالعربية', 'aawsat.com': 'الشرق الأوسط', 'france24.com': 'فرانس 24', 'feeds.bbci.co.uk/arabic': 'BBC عربي', 'feeds.bbci.co.uk/sport': 'BBC Sport', 'feeds.bbci.co.uk/news': 'BBC News', 'aljazeera.net': 'الجزيرة' };
+const FEED_NAMES = { 'youm7.com': 'اليوم السابع', 'cairo24.com': 'القاهرة 24', 'almasryalyoum.com': 'المصري اليوم', 'sabq.org': 'سبق', 'okaz.com.sa': 'عكاظ', 'alriyadh.com': 'جريدة الرياض', 'arabnews.com': 'Arab News', 'saudigazette.com.sa': 'Saudi Gazette', 'dailynewsegypt.com': 'Daily News Egypt', 'arabic.cnn.com': 'CNN بالعربية', 'aawsat.com': 'الشرق الأوسط', 'france24.com': 'فرانس 24', 'feeds.bbci.co.uk/arabic': 'BBC عربي', 'feeds.bbci.co.uk/sport': 'BBC Sport', 'feeds.bbci.co.uk/news': 'BBC News', 'aljazeera.net': 'الجزيرة' };
 const feedName = (u) => { const k = Object.keys(FEED_NAMES).find(x => String(u).includes(x)); return k ? FEED_NAMES[k] : ''; };
 export const NEWS_SOURCES = { bsky: 'Bluesky', hn: 'Hacker News', devto: 'DEV', rss: 'RSS', web: 'بحث الأخبار' };
 // Arabic or not: decides the text direction and which language filter a post belongs to
@@ -132,10 +138,27 @@ export async function devtoTop(topic) {
 }
 
 // ---- any RSS feed, through the rss2json bridge (the feed itself does not allow browsers) ----
-const rssDate = (d) => Date.parse(String(d || '').replace(' ', 'T') + 'Z') || Date.parse(d) || Date.now();
+const rssDate = (d) => Math.min(Date.now(), Date.parse(String(d || '').replace(' ', 'T') + 'Z') || Date.parse(d) || Date.now()); // some sites stamp local time: never in the future
+// The bridge is a free shared service that refuses bursts: at most 3 requests at a time, two patient
+// retries when it says "busy", and each feed is kept for 20 minutes (an older copy is used if it still refuses).
+let bridgeBusy = 0; const bridgeQueue = []; const bridgeCache = new Map();
+function bridgeSlot() { return new Promise(res => { const go = () => { bridgeBusy++; res(); }; bridgeBusy < 3 ? go() : bridgeQueue.push(go); }); }
+function bridgeDone() { bridgeBusy--; bridgeQueue.shift()?.(); }
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
 async function rss2json(feedUrl) {
-  const d = await getJSON('https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(feedUrl), 15000);
-  if (d.status !== 'ok') throw new Error(d.message || 'RSS error');
+  const hit = bridgeCache.get(feedUrl);
+  if (hit && Date.now() - hit.at < 20 * 60000) return hit.d;
+  await bridgeSlot();
+  let d;
+  try {
+    const url = 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(feedUrl);
+    for (let attempt = 0; ; attempt++) {
+      try { d = await getJSON(url, 15000); break; }
+      catch (e) { if (!/HTTP 429/.test(e.message) || attempt >= 2) { if (hit) return hit.d; throw e; } await wait(1500 * (attempt + 1)); }
+    }
+  } finally { bridgeDone(); }
+  if (d.status !== 'ok') { if (hit) return hit.d; throw new Error(d.message || 'RSS error'); }
+  bridgeCache.set(feedUrl, { at: Date.now(), d });
   return d;
 }
 export async function rssFeed(feedUrl, extra = {}) {
@@ -172,8 +195,9 @@ export async function loadNews({ topics = [], topicsAr = [], accounts = [], feed
   for (const a of accounts) add('ba:' + a.handle, (c) => bskyAuthor(a.handle, { cursor: c }));
   if (!cursors) for (const f of feeds) add('rss:' + f, () => rssFeed(f));
   if (!cursors) for (const sec of sections) { // { label, queries: [{ q, lang }], feeds: [] }
-    for (const x of sec.queries || []) add('sq:' + x.q, () => webNews(x.q, { lang: x.lang, tag: sec.label }));
-    for (const f of sec.feeds || []) add('sf:' + f, () => rssFeed(f, { following: false, topic: sec.label }));
+    const tagIt = (r) => { r.posts.forEach(p => { p.section = true; if (sec.boost) p.boost = sec.boost; }); return r; };
+    for (const x of sec.queries || []) add('sq:' + x.q, () => webNews(x.q, { lang: x.lang, tag: sec.label }).then(tagIt));
+    for (const f of sec.feeds || []) add('sf:' + f, () => rssFeed(f, { following: false, topic: sec.label }).then(tagIt));
   }
   const res = await Promise.allSettled(jobs.map(j => j.run()));
   const posts = []; const next = {}; const errors = [];
@@ -193,27 +217,34 @@ export function dedupe(posts, seen = new Set()) {
 }
 
 // "For you" order: fresh + popular + matches what you liked before, with authors spread out.
-export function rankNews(posts, { prefs = {}, words = () => [], topicWords = null, now = Date.now() } = {}) {
+export function rankNews(posts, { prefs = {}, words = () => [], topicWords = null, boostWords = null, now = Date.now() } = {}) {
   const authors = prefs.authors || {}; const kw = prefs.keywords || {};
   const scored = posts.map(p => {
     const hours = Math.max(0, (now - p.at) / 36e5);
     let s = 10 * Math.exp(-hours / (p.src === 'bsky' ? 30 : 60)) + Math.min(4, Math.log10(1 + p.likes + 2 * p.replies + p.reposts) * 1.3);
-    if (p.following) s += p.src === 'rss' ? 1 : 2; if (p.topic) s += 1.5;
+    if (p.following) s += p.src === 'rss' ? 1 : 2;
+    if (p.topic) s += p.boost != null || p.section ? 1.5 : 2.5; // your own topics count a little more than the ready-made sections
     s += (authors[p.authorKey]?.score || 0) * 0.8;
     const ws = words(`${p.text} ${p.link?.title || ''}`);
     s += Math.max(-4, Math.min(5, ws.reduce((a, w) => a + (kw[w] || 0), 0) * 0.4));
     if (topicWords && !p.topic && ws.some(w => topicWords.has(w))) s += 1.5; // a followed source writing about one of your topics
+    if (p.boost) s += p.boost; else if (boostWords && ws.some(w => boostWords.has(w))) s += 1.5; // a country you care about
     return { p, s };
   }).sort((a, b) => b.s - a.s);
-  // no more than two posts in a row from the same author
-  const out = []; const wait = [];
-  for (const x of scored) {
-    const n = out.length;
-    if (n >= 2 && out[n - 1].authorKey === x.p.authorKey && out[n - 2].authorKey === x.p.authorKey) { wait.push(x.p); continue; }
-    out.push(x.p);
-    for (let i = 0; i < wait.length; i++) { const m = out.length; if (!(out[m - 1].authorKey === wait[i].authorKey && out[m - 2]?.authorKey === wait[i].authorKey)) { out.push(wait.splice(i, 1)[0]); break; } }
+  // Mix: take the best post each time, but one that repeats the topic or the author of the last few
+  // picks pays for it. So a busy section (or a section with priority) shows up often, never in a block.
+  const out = []; const pool = scored.slice(0, 400);
+  while (pool.length) {
+    const lastT = out.slice(-6).map(p => p.topic || 'follow'), lastA = out.slice(-3).map(p => p.authorKey);
+    let best = 0, bestS = -Infinity;
+    for (let i = 0; i < pool.length && i < 60; i++) { // the list is sorted, so the winner is near the top
+      const x = pool[i]; const t = x.p.topic || 'follow';
+      const v = x.s - 2.2 * lastT.filter(k => k === t).length - 2 * lastA.filter(k => k === x.p.authorKey).length;
+      if (v > bestS) { bestS = v; best = i; }
+    }
+    out.push(pool.splice(best, 1)[0].p);
   }
-  return out.concat(wait);
+  return out.concat(scored.slice(400).map(x => x.p));
 }
 
 export function timeAgo(ms, now = Date.now()) {
