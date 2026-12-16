@@ -31,7 +31,7 @@ const DEFAULTS = {
     adhkarRate: 1.0,
     adhkarFull: false,
     adhkarAudio: { m: null, e: null }, // per period: { kind: 'file'|'url'|'sc', url, name, size }
-    ytKey: '', ytTopics: '', feedAutoplay: true, driveFont: 32, visuals: true, visualPhotos: true, driveVisuals: true,
+    ytKey: '', ytTopics: '', feedAutoplay: true, newsFeeds: '', driveFont: 32, visuals: true, visualPhotos: true, driveVisuals: true,
     prices: { chatIn: '', chatOut: '', sttMin: '', ttsK: '' }, // per 1M tokens / per minute / per 1K chars; empty = auto by model
     fxRate: '', fxLabel: 'ج.م',
     showArabic: true,

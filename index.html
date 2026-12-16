@@ -155,6 +155,15 @@
         <div>←</div>
       </div>
 
+      <div class="card item" id="news-card" style="cursor:pointer">
+        <div class="em">📰</div>
+        <div class="grow">
+          <div class="t">أخباري</div>
+          <div class="d">تايملاين زي تويتر بآخر الأخبار والبوستات اللي توافق اهتماماتك، وتقدر تناقش أي خبر مع المدرّب</div>
+        </div>
+        <div>←</div>
+      </div>
+
       <div class="card item" id="feed-card" style="cursor:pointer">
         <div class="em">📱</div>
         <div class="grow">
@@ -279,6 +288,21 @@
         <button class="btn" id="feed-search">🔍</button>
       </div>
       <div id="feed" class="feed"></div>
+    </section>
+
+    <!-- ========== NEWS ========== -->
+    <section id="view-news" class="view news-view" hidden>
+      <div class="news-top">
+        <header class="topbar compact">
+          <button class="btn icon" data-nav="home" aria-label="رجوع">→</button>
+          <h1 class="grow" style="font-size:20px;margin:0">📰 أخباري</h1>
+          <button class="btn icon" id="news-refresh" aria-label="تحديث">🔄</button>
+          <button class="btn icon" id="news-settings" aria-label="اهتماماتي">⚙️</button>
+        </header>
+        <div class="chips" id="news-tabs"></div>
+      </div>
+      <div id="news-status" class="news-status muted small" hidden></div>
+      <div id="news-list" class="news-list"></div>
     </section>
 
     <!-- ========== REPORT ========== -->

@@ -1,5 +1,6 @@
 import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt, capsulesPrompt, visualRules, drillItemsPrompt, drillJudgePrompt } from './prompts.js';
 import { renderVisual, makePhotoFinder } from './visuals.js';
+import { NEWS_DEFAULT_TOPICS, NEWS_DEFAULT_ACCOUNTS, NEWS_SOURCES, parseTopics, parseFeeds, loadNews, dedupe, rankNews, timeAgo, bskyFindAccounts } from './news.js';
 import { SB_UNITS, SB_STAGES, SB_PASS, sbUnitById, nextSbUnit, sbScenario } from './sentences.js';
 import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
 import { AIPM, aiUnitById, nextAiUnit } from './aipm.js';
@@ -11,7 +12,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.6.0';
+const VERSION = '2.7.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -66,6 +67,7 @@ function showView(name) {
   if (name === 'mistakes') renderMistakes();
   if (name === 'path') renderPath();
   if (name === 'feed') renderFeed();
+  if (name === 'news') renderNews();
   if (currentView !== 'feed') stopFeed();
   if (name === 'unit') renderUnit(openUnitId);
   if (name === 'chat') openChat();
@@ -179,6 +181,7 @@ function renderHome() {
   const src = (p) => au[p]?.kind === 'file' ? 'ملف صوتي' : au[p]?.kind === 'sc' ? 'ساوند كلاود' : au[p]?.kind === 'url' ? 'رابط صوتي' : 'صوت آلي';
   $('#adhkar-card-note').textContent = `منفصلة عن الدراسة، بتتحكم في سرعتها. الصباح: ${src('m')} · المساء: ${src('e')}`;
   $('#feed-card').onclick = () => showView('feed');
+  $('#news-card').onclick = () => showView('news');
   $('#btn-drive').onclick = () => startDrive(Number(store.settings.defaultMinutes) || null);
   $('#btn-listen').onclick = () => startListening($('#free-topic').value.trim());
   $('#btn-shadow').onclick = startShadow;
@@ -2353,6 +2356,219 @@ async function loadCapsules() {
     renderCapsules();
   } catch (e) { box.innerHTML = ''; box.append(el('div', { class: 'fcard info' }, [el('div', { class: 'title', text: '⚠️' }), el('p', { text: errText(e) }), el('button', { class: 'btn', onclick: () => loadCapsules() }, 'حاول تاني')])); }
 }
+// ---------- news timeline (a Twitter-like page of posts that match your interests) ----------
+const news = { posts: [], cursors: {}, extra: [], tab: 'foryou', loading: false, key: '', at: 0, errors: [], seen: new Set(), shown: 0 };
+const NEWS_TTL = 20 * 60000;
+const SRC_ICON = { bsky: '🦋', hn: '🟧', devto: '👩‍💻', rss: '📡' };
+function newsPrefs() { const p = store.getExtra('newsPrefs') || {}; return { authors: p.authors || {}, keywords: p.keywords || {}, liked: p.liked || [], hidden: p.hidden || [], muted: p.muted || [], saved: p.saved || [] }; }
+function saveNewsPrefs(p) {
+  p.keywords = Object.fromEntries(Object.entries(p.keywords).filter(x => x[1]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 80));
+  p.authors = Object.fromEntries(Object.entries(p.authors).filter(x => x[1].score).sort((a, b) => Math.abs(b[1].score) - Math.abs(a[1].score)).slice(0, 80));
+  p.liked = p.liked.slice(-200); p.hidden = p.hidden.slice(-400); p.saved = p.saved.slice(-100);
+  store.setExtra('newsPrefs', p);
+}
+function newsBump(post, authorDelta, kwDelta) {
+  const p = newsPrefs();
+  const a = p.authors[post.authorKey] || { name: post.author, score: 0 }; a.name = post.author; a.score = Math.round((a.score + authorDelta) * 10) / 10; p.authors[post.authorKey] = a;
+  if (kwDelta) titleWords(`${post.text} ${post.link?.title || ''}`).slice(0, 12).forEach(w => { p.keywords[w] = Math.round(((p.keywords[w] || 0) + kwDelta) * 10) / 10; });
+  saveNewsPrefs(p);
+}
+function newsTopicList() { return parseTopics(store.settings.newsTopics ?? NEWS_DEFAULT_TOPICS); }
+function newsAccounts() { const a = store.getExtra('newsAccounts'); return Array.isArray(a) ? a : NEWS_DEFAULT_ACCOUNTS; }
+// What you liked most becomes an extra search, so the page drifts toward your taste.
+function newsExtraQueries(topics) {
+  const used = new Set(topics.join(' ').split(/\s+/));
+  return Object.entries(newsPrefs().keywords).filter(([w, s]) => s >= 6 && !used.has(w)).sort((a, b) => b[1] - a[1]).slice(0, 2).map(x => x[0]);
+}
+function newsKey() { return JSON.stringify([newsTopicList(), newsAccounts().map(a => a.handle), parseFeeds(store.settings.newsFeeds)]); }
+
+function renderNews() {
+  const topics = newsTopicList();
+  const tabs = $('#news-tabs'); tabs.innerHTML = '';
+  const tab = (id, label) => tabs.append(el('button', { class: 'chip' + (news.tab === id ? ' active' : ''), onclick: () => { news.tab = id; news.shown = 0; renderNews(); window.scrollTo(0, 0); } }, label));
+  if (news.tab.startsWith('t:') && !topics.includes(news.tab.slice(2))) news.tab = 'foryou';
+  tab('foryou', '✨ ليك'); tab('following', '👥 بتابعهم'); topics.forEach(t => tab('t:' + t, t)); tab('saved', '🔖 المحفوظ');
+  $('#news-refresh').onclick = () => newsLoad();
+  $('#news-settings').onclick = () => newsInterests();
+  const key = newsKey();
+  if (news.key !== key) { // first visit (or interests changed): show the last copy at once, then refresh
+    const c = store.getExtra('newsCache');
+    if (c?.key === key && Array.isArray(c.posts)) { news.posts = c.posts; news.at = c.at; news.key = key; news.seen = new Set(); dedupe(news.posts, news.seen); news.cursors = {}; }
+    else { news.posts = []; news.at = 0; news.key = key; }
+  }
+  newsDraw();
+  if (!news.loading && Date.now() - news.at > NEWS_TTL) newsLoad();
+}
+async function newsLoad(more = false) {
+  if (news.loading) return;
+  if (more && !Object.keys(news.cursors).length) return;
+  news.loading = true;
+  const key = newsKey(); const topics = newsTopicList();
+  if (!more) news.extra = newsExtraQueries(topics);
+  newsStatus(more ? '' : '⏳ بجيب آخر الأخبار…');
+  try {
+    const r = await loadNews({ topics, accounts: newsAccounts(), feeds: parseFeeds(store.settings.newsFeeds), extra: news.extra, cursors: more ? news.cursors : null });
+    if (key !== newsKey()) return; // interests changed while loading
+    const p = newsPrefs(); const hidden = new Set(p.hidden), muted = new Set(p.muted);
+    if (!more && !r.posts.length && news.posts.length) { news.errors = r.errors; newsStatus('⚠️ مفيش اتصال بالمصادر دلوقتي — دي آخر نسخة محفوظة.'); return; }
+    if (!more) news.seen = new Set();
+    const fresh = rankNews(dedupe(r.posts, news.seen).filter(x => !hidden.has(x.id) && !muted.has(x.authorKey)), { prefs: p, words: titleWords });
+    if (more) news.posts.push(...fresh); else { news.posts = fresh; news.shown = 0; news.at = Date.now(); }
+    news.cursors = r.cursors; news.errors = r.errors;
+    store.setExtra('newsCache', { key, at: news.at, posts: news.posts.slice(0, 120) });
+    newsStatus(!news.posts.length ? (r.errors.length ? '⚠️ المصادر مش بترد دلوقتي. جرّب 🔄 كمان شوية.' : 'مفيش أخبار للمواضيع دي. جرّب مواضيع تانية من ⚙️') : r.errors.length ? `⚠️ ${r.errors.length} من ${r.asked} مصدر ما ردّش، والباقي ظاهر.` : '');
+  } catch (e) { newsStatus('⚠️ ' + errText(e)); }
+  finally { news.loading = false; if (currentView === 'news') newsDraw(); }
+}
+function newsStatus(t) { const s = $('#news-status'); s.textContent = t || ''; s.hidden = !t; }
+function newsVisible() {
+  const p = newsPrefs();
+  if (news.tab === 'saved') return p.saved.slice().reverse();
+  const hidden = new Set(p.hidden), muted = new Set(p.muted);
+  const all = news.posts.filter(x => !hidden.has(x.id) && !muted.has(x.authorKey));
+  if (news.tab === 'following') return all.filter(x => x.following).sort((a, b) => b.at - a.at);
+  if (news.tab.startsWith('t:')) return all.filter(x => x.topic === news.tab.slice(2));
+  return all;
+}
+function newsDraw() {
+  const box = $('#news-list'); const list = newsVisible();
+  box.innerHTML = '';
+  if (!list.length) {
+    if (news.loading) for (let i = 0; i < 4; i++) box.append(el('div', { class: 'news-post skeleton' }, [el('div', { class: 'news-av' }), el('div', { class: 'grow' }, [el('i'), el('i'), el('i')])]));
+    else box.append(el('div', { class: 'empty', text: news.tab === 'saved' ? 'لسه محفظتش حاجة. دوس 🔖 على أي خبر.' : news.tab === 'following' ? 'مفيش بوستات من الحسابات اللي بتابعها. ضيف حسابات من ⚙️' : 'مفيش أخبار هنا دلوقتي.' }));
+    return;
+  }
+  news.shown = Math.max(news.shown, 25);
+  const p = newsPrefs();
+  list.slice(0, news.shown).forEach(x => box.append(newsCard(x, p)));
+  const canMore = news.tab !== 'saved' && Object.keys(news.cursors).length > 0;
+  if (news.shown < list.length || canMore) box.append(el('button', { class: 'news-tail btn', onclick: newsMore }, news.loading ? '⏳ بحمّل أكتر…' : 'اعرض أكتر'));
+  else if (news.tab !== 'saved') box.append(el('div', { class: 'news-tail muted small', text: '✓ وصلت لآخر الأخبار' }));
+}
+// more posts: first the ones already loaded, then the next page of every source
+function newsMore() {
+  if (news.shown < newsVisible().length) { news.shown += 25; const y = window.scrollY; newsDraw(); window.scrollTo(0, y); }
+  else if (!news.loading && news.tab !== 'saved') newsLoad(true);
+}
+window.addEventListener('scroll', () => { // only a real scroll asks for more, so a short list never loops
+  if (currentView === 'news' && !news.loading && window.innerHeight + window.scrollY > document.documentElement.scrollHeight - 700) newsMore();
+}, { passive: true });
+function newsCard(x, p = newsPrefs()) {
+  const liked = p.liked.includes(x.id); const saved = p.saved.some(s => s.id === x.id);
+  const open = (url) => { newsBump(x, 0.5, 0.3); window.open(url, '_blank', 'noopener'); };
+  const av = x.avatar ? el('img', { class: 'news-av', src: x.avatar, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : el('div', { class: 'news-av ph', text: SRC_ICON[x.src] || '📰' });
+  const body = el('div', { class: 'grow news-body' });
+  body.append(el('div', { class: 'news-head' }, [
+    el('b', { text: x.author, dir: 'auto' }),
+    x.handle ? el('span', { class: 'muted', dir: 'ltr', text: (x.src === 'bsky' ? '@' : '') + x.handle }) : null,
+    el('span', { class: 'muted', text: '· ' + timeAgo(x.at) }),
+    el('span', { class: 'news-src', title: NEWS_SOURCES[x.src], text: SRC_ICON[x.src] || '' }),
+  ]));
+  if (x.text) body.append(el('div', { class: 'news-text', dir: 'auto', text: x.text }));
+  if (x.image) body.append(el('img', { class: 'news-img', src: x.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onclick: () => open(x.url) }));
+  if (x.link) {
+    const title = x.link.title && x.link.title !== x.text ? x.link.title : '';
+    body.append(el('div', { class: 'news-link', onclick: () => open(x.link.url) }, [
+      x.link.thumb ? el('img', { src: x.link.thumb, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : null,
+      el('div', { class: 'news-link-txt', dir: 'ltr' }, [title ? el('b', { text: title }) : null, x.link.desc ? el('span', { text: x.link.desc }) : null, el('small', { class: 'muted', text: '🔗 ' + x.link.host })]),
+    ]));
+  }
+  const wrap = el('article', { class: 'news-post', 'data-id': x.id }, [av, body]);
+  const likeBtn = el('button', { title: 'عجبني', class: liked ? 'on' : '', onclick: () => {
+    const q = newsPrefs(); const was = q.liked.includes(x.id);
+    q.liked = was ? q.liked.filter(i => i !== x.id) : [...q.liked, x.id]; saveNewsPrefs(q); newsBump(x, was ? -3 : 3, was ? -2 : 2);
+    likeBtn.classList.toggle('on', !was); likeBtn.firstChild.textContent = !was ? '❤️' : '🤍'; if (!was) toast('هيجيلك أكتر من النوع ده', 1500);
+  } }, [el('span', { text: liked ? '❤️' : '🤍' }), x.likes ? el('small', { text: fmtCount(x.likes) }) : null]);
+  const saveBtn = el('button', { title: 'احفظ', class: saved ? 'on' : '', onclick: () => {
+    const q = newsPrefs(); const was = q.saved.some(s => s.id === x.id);
+    q.saved = was ? q.saved.filter(s => s.id !== x.id) : [...q.saved, x]; saveNewsPrefs(q); if (!was) newsBump(x, 1, 1);
+    saveBtn.classList.toggle('on', !was); toast(was ? 'اتشال من المحفوظ' : '🔖 اتحفظ', 1200); if (was && news.tab === 'saved') newsDraw();
+  } }, '🔖');
+  body.append(el('div', { class: 'news-actions' }, [
+    el('button', { class: 'talk', title: 'ناقش الخبر مع المدرّب', onclick: () => { newsBump(x, 1, 0.5); startSession(newsScenario(x)); } }, [el('span', { text: '💬' }), el('small', { text: 'ناقش' })]),
+    el('button', { title: 'ترجمة وكلمات', onclick: () => newsExplain(x) }, [el('span', { text: '🌐' }), el('small', { text: 'اشرح' })]),
+    speech.canSpeak() ? el('button', { title: 'اسمع', onclick: () => { speech.stopSpeaking(); speech.speak(x.text, { rate: store.settings.ttsRate }).catch(() => {}); } }, '🔊') : null,
+    likeBtn, saveBtn,
+    el('button', { title: 'مش مهتم', onclick: () => newsHide(x, wrap) }, '🚫'),
+    el('button', { title: 'افتح المصدر', onclick: () => open(x.url) }, '↗'),
+  ]));
+  return wrap;
+}
+const fmtCount = (n) => n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, '') + 'k' : String(n);
+function newsHide(x, node) {
+  const hide = (mute) => {
+    const q = newsPrefs(); if (!q.hidden.includes(x.id)) q.hidden.push(x.id);
+    if (mute && !q.muted.includes(x.authorKey)) q.muted.push(x.authorKey);
+    saveNewsPrefs(q); newsBump(x, mute ? -5 : -1.5, -1);
+    if (mute) newsDraw(); else node.remove();
+    toast(mute ? `مش هتشوف ${x.author} تاني` : 'تمام، هيقل النوع ده', 1800);
+  };
+  modal({ title: 'مش مهتم', body: 'تحب تخفي الخبر ده بس، ولا تكتم المصدر كله؟', actions: [{ label: 'إلغاء' }, { label: `اكتم ${x.author}`.slice(0, 28), danger: true, onClick: () => hide(true) }, { label: 'اخفي الخبر', primary: true, onClick: () => hide(false) }] });
+}
+function newsScenario(x) {
+  const short = normSpace(x.link?.title || x.text).slice(0, 60);
+  const post = normSpace(`${x.text}${x.link?.title && x.link.title !== x.text ? ' — ' + x.link.title : ''}${x.link?.desc ? ' — ' + x.link.desc : ''}`).slice(0, 900);
+  return { id: 'news', emoji: '📰', title: `News: ${short}`, ar: 'ناقش الخبر', level: store.settings.level, kind: 'news',
+    role: 'a friendly colleague who has read the same news post', learnerRole: 'yourself',
+    description: `A conversation about one news post. Start by saying in one simple sentence what the post is about, then ask the learner what they think. Later ask how it relates to their work, and whether they agree. Explain any hard word from the post in simple English when it helps. Do not invent facts beyond the post. THE POST (by ${x.author}): "${post}"` };
+}
+// Arabic translation + the same idea in easier English + words worth saving
+async function newsExplain(x) {
+  if (!providerReady()) { toast('اضبط مزوّد الذكاء الاصطناعي من الإعدادات الأول', 3000); return; }
+  const text = normSpace(`${x.text}${x.link?.title && x.link.title !== x.text ? '. ' + x.link.title : ''}${x.link?.desc ? '. ' + x.link.desc : ''}`).slice(0, 900);
+  const body = el('div', {}, [el('p', { class: 'muted small', dir: 'ltr', style: 'text-align:left', text }), el('p', { class: 'muted', text: '⏳ بشرح…' })]);
+  modal({ title: 'شرح الخبر', body });
+  try {
+    const lv = LEVELS[store.settings.level] || LEVELS.intermediate;
+    const data = extractJSON(await ask({ system: `You help an Arabic-speaking English learner (level: ${lv.en}) read a news post. Reply ONLY with JSON: {"ar": "<natural Arabic translation (Egyptian is fine)>", "simple": "<the same idea in 1-2 short, easy English sentences>", "words": [{"word": "<useful word or phrase from the post, base form>", "meaning": "<Arabic meaning>", "example": "<short English example sentence>"}]} with 2 to 4 words that are worth learning at this level.`, messages: [{ role: 'user', content: text }] }));
+    if (!data?.ar) throw new Error('رد غير متوقع من الموديل');
+    newsBump(x, 0.5, 0.3);
+    body.lastChild.remove();
+    body.append(el('p', { text: data.ar }));
+    if (data.simple) body.append(el('div', { class: 'eyebrow', text: '🪶 بإنجليزي أبسط' }), el('p', { dir: 'ltr', style: 'text-align:left', text: String(data.simple) }));
+    const words = (Array.isArray(data.words) ? data.words : []).filter(w => w?.word && w?.meaning).slice(0, 4);
+    if (words.length) {
+      body.append(el('div', { class: 'eyebrow', text: '🧠 كلمات تستاهل (دوس عشان تحفظها)' }));
+      const chips = el('div', { class: 'vocab-chips' });
+      words.forEach(w => { const c = el('span', { class: 'vchip', onclick: () => { store.addVocab([{ word: String(w.word), meaning: String(w.meaning), example: String(w.example || '') }]); c.classList.add('saved'); updateDueBadge(); toast('اتحفظت في بنك الكلمات', 1200); } }, `${w.word} · ${w.meaning}`); chips.append(c); });
+      body.append(chips);
+    }
+  } catch (e) { body.lastChild.textContent = '⚠️ ' + errText(e); }
+}
+// ⚙️ interests: topics, accounts to follow, optional RSS feeds
+function newsInterests() {
+  let accounts = newsAccounts().slice();
+  const topics = el('input', { class: 'input', dir: 'ltr', value: store.settings.newsTopics ?? NEWS_DEFAULT_TOPICS, placeholder: NEWS_DEFAULT_TOPICS });
+  const feeds = el('textarea', { class: 'input', dir: 'ltr', rows: '2', placeholder: 'https://example.com/feed/' }); feeds.value = store.settings.newsFeeds || '';
+  const accBox = el('div', { class: 'news-accounts' });
+  const drawAcc = () => { accBox.innerHTML = ''; accounts.forEach(a => accBox.append(el('span', { class: 'chip', dir: 'ltr' }, [a.name || a.handle, el('b', { class: 'x', onclick: () => { accounts = accounts.filter(z => z.handle !== a.handle); drawAcc(); } }, ' ✕')]))); if (!accounts.length) accBox.append(el('span', { class: 'muted small', text: 'مش متابع حد.' })); };
+  drawAcc();
+  const q = el('input', { class: 'input grow', dir: 'ltr', placeholder: 'اسم حساب: openai, lenny, reuters…' });
+  const results = el('div', { class: 'news-results' });
+  const find = async () => {
+    const term = q.value.trim(); if (!term) return;
+    results.textContent = '⏳';
+    try {
+      const found = await bskyFindAccounts(term); results.innerHTML = '';
+      if (!found.length) results.textContent = 'مفيش نتايج.';
+      found.forEach(a => results.append(el('div', { class: 'news-result' }, [a.avatar ? el('img', { class: 'news-av', src: a.avatar, alt: '', referrerpolicy: 'no-referrer' }) : el('div', { class: 'news-av ph', text: '🦋' }), el('div', { class: 'grow', dir: 'ltr', style: 'text-align:left;min-width:0' }, [el('b', { text: a.name }), el('div', { class: 'muted small', text: '@' + a.handle })]), el('button', { class: 'btn small', onclick: (e) => { if (!accounts.some(z => z.handle === a.handle)) accounts.push({ handle: a.handle, name: a.name }); drawAcc(); e.target.textContent = '✓'; } }, accounts.some(z => z.handle === a.handle) ? '✓' : 'تابع')])));
+    } catch (e) { results.textContent = '⚠️ ' + errText(e); }
+  };
+  q.addEventListener('keydown', (e) => { if (e.key === 'Enter') find(); });
+  const body = el('div', { class: 'news-form' }, [
+    el('label', { class: 'eyebrow', text: 'المواضيع اللي تهمك (بالإنجليزي، بينهم فاصلة)' }), topics,
+    el('label', { class: 'eyebrow', text: '👥 حسابات بتابعها (على Bluesky)' }), accBox,
+    el('div', { class: 'row gap' }, [q, el('button', { class: 'btn', onclick: find }, '🔍')]), results,
+    el('label', { class: 'eyebrow', text: '📡 روابط RSS لمواقع تحبها (اختياري، رابط في كل سطر)' }), feeds,
+    el('p', { class: 'muted small', text: 'المصادر: Bluesky (شبه تويتر ومفتوح)، Hacker News، DEV، وأي RSS. تويتر (X) وفيسبوك مش مدعومين: X بياخد فلوس على القراءة ومحتاج سيرفر، وفيسبوك مالوش طريقة رسمية لقراءة الفيد.' }),
+  ]);
+  modal({ title: '⚙️ اهتماماتي', body, actions: [
+    { label: 'مسح التفضيلات', danger: true, onClick: () => { const p = newsPrefs(); store.setExtra('newsPrefs', { saved: p.saved }); toast('اتمسح اللي الصفحة اتعلمته (المحفوظ فضل)'); newsLoad(); } },
+    { label: 'إلغاء' },
+    { label: 'حفظ وتحديث', primary: true, onClick: () => { store.setSettings({ newsTopics: topics.value, newsFeeds: feeds.value }); store.setExtra('newsAccounts', accounts); news.tab = 'foryou'; renderNews(); } },
+  ] });
+}
+
 // ---------- shorts: one persistent YouTube player + swipe + local preference engine ----------
 // YouTube's API has no "recommended for me" endpoint, so preferences live on-device:
 // topics (settings) + ❤️ / 🚫 + watch time → channel & keyword scores → blended searches.
