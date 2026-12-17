@@ -48,10 +48,11 @@ let listening = false;
 export let lastRecError = null;
 export function engineName() { return artifactDictation ? 'Claude dictation' : cloudCfg ? 'cloud (' + cloudCfg.baseUrl + ')' : SR ? (window.SpeechRecognition ? 'SpeechRecognition' : 'webkitSpeechRecognition') : 'none'; }
 
-// start listening; callbacks: onPartial(text), onFinal(text), onState('listening'|'idle', reason)
-export async function startListening({ onPartial, onFinal, onState, onError }) {
+// start listening; callbacks: onPartial(text), onFinal(text), onState('listening'|'idle', reason).
+// onAudio(blob, seconds) hands over the recording itself; only the cloud engine has one.
+export async function startListening({ onPartial, onFinal, onState, onError, onAudio }) {
   if (listening || cloudListening) return;
-  if (!artifactDictation && cloudCfg) return cloudStartListening({ onPartial, onFinal, onState, onError });
+  if (!artifactDictation && cloudCfg) return cloudStartListening({ onPartial, onFinal, onState, onError, onAudio });
   if (artifactDictation) {
     const d = artifactDictation;
     if (!d.__wired) {
@@ -290,7 +291,7 @@ function extFor(mime) {
   return 'wav';
 }
 
-async function cloudStartListening({ onPartial, onFinal, onState, onError }) {
+async function cloudStartListening({ onPartial, onFinal, onState, onError, onAudio }) {
   if (cloudListening) return;
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { onError?.('المتصفح ده مش بيدعم تسجيل الصوت.'); onState?.('idle', 'audio-capture'); return; }
   let stream;
@@ -336,6 +337,7 @@ async function cloudStartListening({ onPartial, onFinal, onState, onError }) {
     const blob = new Blob(chunks, { type: rec.mimeType || mime || 'audio/webm' });
     const hadSpeech = speechStarted > 0 || (manualStop && dur > 600);
     if (!hadSpeech || blob.size < 800) { onState?.('idle', 'no-speech'); return; }
+    try { onAudio?.(blob, dur / 1000); } catch {}
     onPartial?.('… بحوّل الكلام لنص');
     try {
       const text = await transcribe(blob, extFor(blob.type));
@@ -377,10 +379,25 @@ async function cloudStartListening({ onPartial, onFinal, onState, onError }) {
   }, 60);
 }
 
-async function transcribe(blob, ext) {
+// Sound check helpers: can a recording be kept, which microphone is open, and a second
+// transcription of the same recording by a stronger model (OpenAI only).
+export function keepsAudio() { return !artifactDictation && !!cloudCfg; }
+export function micLabel() { try { return micStream?.getAudioTracks?.()[0]?.label || ''; } catch { return ''; } }
+export function secondOpinionModel() {
+  if (artifactDictation || !cloudCfg || !/api\.openai\.com/.test(cloudCfg.baseUrl)) return null;
+  const strong = 'gpt-4o-transcribe';
+  return (cloudCfg.sttModel || 'gpt-4o-mini-transcribe') === strong ? null : strong;
+}
+export async function transcribeAgain(blob, model, seconds = 0) {
+  const text = await transcribe(blob, extFor(blob.type), model);
+  try { usageCb?.({ type: 'stt', seconds, model }); } catch {}
+  return text;
+}
+
+async function transcribe(blob, ext, model) {
   const fd = new FormData();
   fd.append('file', blob, `speech.${ext}`);
-  fd.append('model', cloudCfg.sttModel || 'gpt-4o-mini-transcribe');
+  fd.append('model', model || cloudCfg.sttModel || 'gpt-4o-mini-transcribe');
   fd.append('language', 'en');
   fd.append('response_format', 'json');
   fd.append('prompt', 'An English learner practising conversation.');

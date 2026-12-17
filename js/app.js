@@ -1,6 +1,7 @@
 import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt, capsulesPrompt, visualRules, drillItemsPrompt, drillJudgePrompt } from './prompts.js';
 import { renderVisual, makePhotoFinder } from './visuals.js';
 import { NEWS_DEFAULT_TOPICS, NEWS_DEFAULT_TOPICS_AR, NEWS_DEFAULT_FEEDS_AR, NEWS_FEED_SUGGESTIONS_AR, NEWS_DEFAULT_ACCOUNTS, NEWS_SOURCES, parseTopics, parseFeeds, loadNews, dedupe, rankNews, timeAgo, bskyFindAccounts, isArabic, newsWords, NEWS_SECTIONS, NEWS_TIERS, findCity, getWeather, weatherInfo } from './news.js';
+import { SOUND_ITEMS, SOUND_GROUPS, SOUND_TRAPS, soundSentence, judgeSound, soundVerdict } from './sounds.js';
 import { SB_UNITS, SB_STAGES, SB_PASS, sbUnitById, nextSbUnit, sbScenario } from './sentences.js';
 import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
 import { AIPM, aiUnitById, nextAiUnit } from './aipm.js';
@@ -12,7 +13,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.11.0';
+const VERSION = '2.12.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -69,6 +70,7 @@ function showView(name) {
   if (name === 'feed') renderFeed();
   if (name === 'news') renderNews();
   if (currentView !== 'feed') stopFeed();
+  if (name === 'sound') renderSound(); else stopSound();
   if (name === 'unit') renderUnit(openUnitId);
   if (name === 'chat') openChat();
   if (name === 'scenarios') renderScenarios();
@@ -182,6 +184,8 @@ function renderHome() {
   $('#adhkar-card-note').textContent = `منفصلة عن الدراسة، بتتحكم في سرعتها. الصباح: ${src('m')} · المساء: ${src('e')}`;
   $('#feed-card').onclick = () => showView('feed');
   $('#news-card').onclick = () => showView('news');
+  $('#sound-card').onclick = () => showView('sound');
+  { const sc = store.getExtra('soundCheck'); if (sc) $('#sound-card-sub').textContent = `آخر نتيجة: ${sc.right} من ${sc.done} كلمة اتسمعت صح. اضغط عشان تعيد الاختبار`; }
   $('#btn-drive').onclick = () => startDrive(Number(store.settings.defaultMinutes) || null);
   $('#btn-listen').onclick = () => startListening($('#free-topic').value.trim());
   $('#btn-shadow').onclick = startShadow;
@@ -2295,6 +2299,184 @@ function showUpdateToast() {
 let feedTab = 'capsules';
 let feedObserver = null;
 let feedSpeakToken = 0;
+// ---------- sound check: S and T ----------
+// Answers "is it my pronunciation or the app?": the learner reads short carrier sentences,
+// sees what the speech engine heard, and can play the recording back.
+const snd = { on: false, state: 'intro', order: [], i: 0, results: {}, listening: false, working: false, note: '', token: 0, player: null };
+const sndItem = () => SOUND_ITEMS.find(x => x.id === snd.order[snd.i]);
+function sndFree(r) { if (r?.url) { try { URL.revokeObjectURL(r.url); } catch {} } }
+function sndPlay(url) {
+  try { snd.player?.pause(); } catch {}
+  speech.stopSpeaking();
+  snd.player = new Audio(url); snd.player.setAttribute('playsinline', '');
+  snd.player.play().catch(() => toast('مش قادر أشغّل التسجيل'));
+}
+function stopSound() {
+  if (!snd.on) return;
+  snd.on = false; snd.token++;
+  try { snd.player?.pause(); } catch {}
+  speech.stopSpeaking(); speech.stopListening(); speech.releaseMic();
+  snd.listening = snd.working = false; snd.note = '';
+}
+function renderSound() {
+  snd.on = true;
+  const box = $('#sound-body'); box.innerHTML = '';
+  box.append(snd.state === 'run' ? sndStep() : snd.state === 'done' ? sndReport() : sndIntro());
+}
+function sndIntro() {
+  const last = store.getExtra('soundCheck');
+  return el('div', { class: 'card snd-card' }, [
+    el('b', { text: 'الغلط في الـ S والـ T من نطقك ولا من التطبيق؟' }),
+    el('ul', { class: 'snd-list' }, [
+      el('li', { text: `هتقرا ${SOUND_ITEMS.length} جملة قصيرة. كل جملة فيها كلمة واحدة بتختبر مكان معيّن للحرف: أول الكلمة، آخرها، وجنب حروف تانية.` }),
+      el('li', { text: 'بعد كل جملة هتشوف التطبيق سمع إيه' + (speech.keepsAudio() ? '، وتقدر تسمع تسجيلك وتقارنه بالنطق الصح.' : '.') }),
+      el('li', { text: 'اعمله في مكان هادي وبميكروفون الموبايل نفسه من غير بلوتوث، وبسرعتك العادية من غير ما تضغط على الحروف.' }),
+    ]),
+    last ? el('div', { class: 'muted small', text: `آخر نتيجة: ${last.right} من ${last.done} · ${new Date(last.at).toLocaleDateString('ar-EG', { day: 'numeric', month: 'long' })}` }) : null,
+    speech.canListen()
+      ? el('button', { class: 'btn primary block', id: 'snd-start', onclick: () => sndStart() }, 'ابدأ الاختبار (حوالي ٣ دقايق)')
+      : el('div', { class: 'muted', text: 'الميكروفون مش متاح هنا. فعّل الصوت السحابي من الإعدادات، أو افتح التطبيق من متصفح بيدعم التعرف على الكلام.' }),
+  ]);
+}
+function sndStart(ids) {
+  speech.unlockAudio();
+  for (const id of ids || Object.keys(snd.results)) { sndFree(snd.results[id]); delete snd.results[id]; }
+  snd.order = ids || SOUND_ITEMS.map(x => x.id);
+  snd.i = 0; snd.state = 'run'; snd.note = ''; snd.listening = snd.working = false;
+  renderSound(); window.scrollTo(0, 0);
+}
+function sndStep() {
+  const item = sndItem(), r = snd.results[item.id];
+  const last = snd.i === snd.order.length - 1;
+  const card = el('div', { class: 'card snd-card' }, [
+    el('div', { class: 'snd-head' }, [el('span', { class: 'tag', text: SOUND_GROUPS[item.group].label }), el('span', { class: 'muted small', text: `${snd.i + 1} / ${snd.order.length}` })]),
+    el('div', { class: 'progress' }, [el('i', { style: `width:${Math.round(snd.i / snd.order.length * 100)}%` })]),
+    el('div', { class: 'muted small', text: 'اقرا الجملة دي بصوتك العادي:' }),
+    el('div', { class: 'snd-say', dir: 'ltr' }, ['The word is ', el('b', { text: item.word }), '.']),
+    el('div', { class: 'snd-row' }, [
+      el('button', { class: 'btn', id: 'snd-hear', disabled: snd.listening || snd.working, onclick: () => { speech.unlockAudio(); speech.speak(soundSentence(item), { rate: 0.85 }).catch(() => {}); } }, '🔊 النطق الصح'),
+      el('button', { class: 'btn mic ' + (snd.listening ? 'listening' : r ? '' : 'primary'), id: 'snd-rec', disabled: snd.working, onclick: sndRecord }, snd.listening ? '⏹️ خلصت' : r ? '🔁 سجّل تاني' : '🎙️ سجّل'),
+    ]),
+    el('div', { class: 'snd-status muted small', id: 'snd-status', text: snd.note }),
+  ]);
+  if (r && !snd.listening) card.append(sndResult(item, r));
+  card.append(el('div', { class: 'snd-row' }, [
+    snd.i > 0 ? el('button', { class: 'btn ghost', disabled: snd.listening || snd.working, onclick: () => sndGo(-1) }, '→ السابق') : null,
+    el('button', { class: 'btn ' + (r ? 'primary' : 'ghost'), id: 'snd-next', disabled: snd.listening || snd.working, onclick: () => sndGo(1) }, r ? (last ? 'النتيجة' : 'التالي ←') : (last ? 'تخطّي للنتيجة' : 'تخطّي')),
+  ]));
+  return card;
+}
+function sndResult(item, r, brief = false) {
+  const box = el('div', { class: 'snd-res ' + (r.ok ? 'ok' : 'bad') });
+  if (r.empty) box.append(el('b', { text: '❌ الكلمة ما اتسمعتش' }), el('div', { class: 'small', text: r.text ? `اللي وصل للتطبيق: «${r.text}»` : 'ما وصلش أي كلام.' }));
+  else if (r.ok && !r.near) box.append(el('b', {}, ['✅ اتسمعت صح: ', el('span', { dir: 'ltr', text: item.word })]));
+  else if (r.ok) box.append(el('b', { text: '✅ الحرف اتسمع صح' }), el('div', { class: 'small' }, ['الكلمة اتسمعت «', el('span', { dir: 'ltr', text: r.heard }), '» بدل «', el('span', { dir: 'ltr', text: item.word }), '»، والفرق مش في الـ S ولا الـ T.']));
+  else box.append(el('b', {}, ['❌ التطبيق سمع: ', el('span', { dir: 'ltr', text: r.heard })]), el('div', { class: 'small', text: SOUND_TRAPS[r.trap] || '' }));
+  if (r.second) box.append(el('div', { class: 'small' }, r.second.ok
+    ? ['موديل أدق سمعها صح، يبقى الغلط هنا من الموديل الحالي مش منك.']
+    : ['موديل أدق سمعها «', el('span', { dir: 'ltr', text: r.second.heard || '—' }), '» برضه، يبقى غالباً من النطق أو الميكروفون.']));
+  if (!r.ok && !brief) box.append(el('div', { class: 'small snd-tip', text: '💡 ' + SOUND_GROUPS[item.group].tip }));
+  if (r.url) box.append(el('button', { class: 'btn small', onclick: () => sndPlay(r.url) }, '▶️ اسمع تسجيلك'));
+  return box;
+}
+function sndGo(step) {
+  snd.token++; snd.note = '';
+  try { snd.player?.pause(); } catch {}
+  speech.stopSpeaking();
+  snd.i += step;
+  if (snd.i >= snd.order.length) {
+    snd.i = snd.order.length - 1; snd.state = 'done';
+    speech.releaseMic();
+    const v = soundVerdict(snd.results);
+    if (v.done) store.setExtra('soundCheck', { at: Date.now(), done: v.done, right: v.right, kind: v.kind, weak: v.weak });
+  }
+  renderSound(); window.scrollTo(0, 0);
+}
+async function sndRecord() {
+  if (snd.working) return;
+  if (snd.listening) { speech.stopListening(); return; }
+  const item = sndItem(), token = ++snd.token, take = { blob: null, secs: 0 };
+  const mine = () => token === snd.token && snd.on;
+  let got = false;
+  speech.unlockAudio(); speech.stopSpeaking();
+  try { snd.player?.pause(); } catch {}
+  await speech.startListening({
+    onPartial: (t) => { const s = $('#snd-status'); if (mine() && s) s.textContent = t; },
+    onAudio: (blob, secs) => { take.blob = blob; take.secs = secs; if (mine()) { snd.listening = false; snd.working = true; snd.note = '… بحوّل الكلام لنص'; renderSound(); } },
+    onFinal: (t) => { got = true; if (mine()) sndJudge(item, t, take, token); },
+    onState: (st, reason) => {
+      if (!mine()) return;
+      if (st === 'listening') { snd.listening = true; snd.note = '🎙️ بسمعك… اقرا الجملة'; renderSound(); return; }
+      setTimeout(() => {
+        if (!mine() || got) return;
+        snd.listening = snd.working = false;
+        if (!/^⚠️/.test(snd.note)) snd.note = reason === 'not-allowed' ? '⚠️ الميكروفون مش مسموح بيه.' : 'مسمعتش حاجة. قرّب من الميكروفون وجرّب تاني.';
+        renderSound();
+      }, 350);
+    },
+    onError: (msg) => { if (mine()) { snd.note = '⚠️ ' + msg; const s = $('#snd-status'); if (s) s.textContent = snd.note; } },
+  });
+}
+async function sndJudge(item, text, take, token) {
+  const prev = snd.results[item.id];
+  sndFree(prev);
+  const r = { ...judgeSound(item, text), text, tries: (prev?.tries || 0) + 1, url: take.blob ? URL.createObjectURL(take.blob) : '', second: null, mic: speech.micLabel() };
+  snd.results[item.id] = r;
+  snd.listening = snd.working = false; snd.note = '';
+  const model = !r.ok && take.blob ? speech.secondOpinionModel() : null;
+  if (model) {
+    snd.working = true; snd.note = '… بسأل موديل أدق عن نفس التسجيل'; renderSound();
+    try { const t2 = await speech.transcribeAgain(take.blob, model, take.secs); r.second = { ...judgeSound(item, t2), text: t2 }; } catch {}
+    if (token !== snd.token || !snd.on) return;
+    snd.working = false; snd.note = '';
+  }
+  renderSound();
+}
+function sndReport() {
+  const v = soundVerdict(snd.results);
+  const names = v.weak.map(k => SOUND_GROUPS[k].label).join('، ');
+  const head = { none: 'ما سجّلتش أي كلمة', good: 'التطبيق بيسمع الـ S والـ T منك صح', engine: 'الغلط من موديل تحويل الكلام، مش من نطقك', th: 'الـ S والـ T سليمين، والمشكلة في صوت TH', mic: 'التطبيق مش سامعك كويس، ومش بسبب حرف معيّن', mixed: 'في أماكن معيّنة للحرف محتاجة تمرين' }[v.kind];
+  const why = {
+    none: 'ارجع وسجّل الكلمات عشان تطلع نتيجة.',
+    good: 'في مكان هادي أغلب الكلمات اتسمعت صح. لو الغلط بيظهر في الجلسات فالسبب غالباً من الظروف: دوشة العربية، ميكروفون البلوتوث، أو إن الكلمة جت وسط جملة سريعة.',
+    engine: 'أغلب الكلمات اللي اتسمعت غلط، موديل أدق سمعها صح من نفس التسجيل. غيّر «موديل التعرف على الكلام» في الإعدادات إلى gpt-4o-transcribe، وهو أغلى من الحالي.',
+    th: 'كلمات الـ S والـ T اتسمعت صح، واللي وقعت هي كلمات الـ TH اللي بتتنطق S أو T. ده نطق مش مشكلة في الموديل، وهو أشهر غلط عند اللي لغتهم الأولى عربي.',
+    mic: 'أغلب الغلط من غير نمط ثابت، وده بيحصل لما الصوت واصل ضعيف أو مكتوم. جرّب تاني بميكروفون الموبايل نفسه في مكان هادي قبل ما تحكم على نطقك.',
+    mixed: `الغلط متركّز في: ${names || 'كلمات متفرقة'}. الباقي اتسمع صح.`,
+  }[v.kind];
+  const mic = Object.values(snd.results).map(r => r.mic).find(Boolean) || '';
+  const card = el('div', { class: 'card snd-card' }, [
+    el('div', { class: 'snd-score' }, [el('b', { text: `${v.right} / ${v.done}` }), el('span', { class: 'muted small', text: 'كلمة اتسمعت صح' })]),
+    el('b', { class: 'snd-verdict', id: 'snd-verdict', text: head }),
+    el('div', { text: why }),
+    v.engine && v.kind !== 'engine' ? el('div', { class: 'small', text: `في ${v.engine} من الكلمات الغلط موديل أدق سمعها صح. لو ده بيتكرر، غيّر «موديل التعرف على الكلام» في الإعدادات إلى gpt-4o-transcribe.` }) : null,
+    mic ? el('div', { class: 'small muted' }, ['الميكروفون المستخدم: ', el('span', { dir: 'ltr', text: mic }), /airpods|bluetooth|hands.?free|headset|buds|car/i.test(mic) ? '. ميكروفون البلوتوث بيضعّف الترددات العالية اللي فيها صوت الـ S والـ T، فجرّب بميكروفون الموبايل.' : '']) : null,
+    el('div', { class: 'small muted', text: 'الاختبار بيقيس اللي التطبيق سمعه، مش تقييم نطق كامل: الموديل ساعات بيكمّل الكلمة من عنده. اسمع تسجيلك وقارنه بالنطق الصح للتأكد.' }),
+  ]);
+  for (const [key, meta] of Object.entries(SOUND_GROUPS)) {
+    const g = v.groups[key]; if (!g) continue;
+    const sec = el('div', { class: 'snd-group' }, [el('div', { class: 'snd-head' }, [el('b', { text: meta.label }), el('span', { class: 'tag ' + (g.right === g.total ? 'ok' : 'bad'), text: `${g.right}/${g.total}` })])]);
+    for (const m of g.misses) {
+      const item = SOUND_ITEMS.find(x => x.word === m.word), r = snd.results[item.id];
+      sec.append(el('div', { class: 'snd-miss small' }, [
+        el('span', { dir: 'ltr', text: m.word }), ' ← ', m.heard ? el('b', { dir: 'ltr', text: m.heard }) : 'ما اتسمعتش',
+        m.trap && m.trap !== 'other' ? el('span', { class: 'muted', text: `(${SOUND_TRAPS[m.trap]})` }) : null,
+        m.second?.ok ? el('span', { class: 'muted', text: '· الموديل الأدق سمعها صح' }) : null,
+        r?.url ? el('button', { class: 'btn small', onclick: () => sndPlay(r.url) }, '▶️') : null,
+        el('button', { class: 'btn small', onclick: () => { speech.unlockAudio(); speech.speak(soundSentence(item), { rate: 0.85 }).catch(() => {}); } }, '🔊'),
+      ]));
+    }
+    if (g.misses.length) sec.append(el('div', { class: 'small snd-tip', text: '💡 ' + meta.tip }));
+    card.append(sec);
+  }
+  const missed = SOUND_ITEMS.filter(x => snd.results[x.id] && !snd.results[x.id].ok).map(x => x.id);
+  card.append(el('div', { class: 'snd-row' }, [
+    missed.length && missed.length < v.done ? el('button', { class: 'btn primary', id: 'snd-redo', onclick: () => sndStart(missed) }, 'أعد الكلمات الغلط بس') : null,
+    el('button', { class: 'btn', id: 'snd-again', onclick: () => sndStart() }, 'أعد الاختبار كله'),
+  ]));
+  return card;
+}
+
 function stopFeed() { feedSpeakToken++; speech.stopSpeaking(); stopShorts(); }
 function renderFeed() {
   $$('#feed-tabs .chip').forEach(c => { c.classList.toggle('active', c.dataset.feed === feedTab); c.onclick = () => { feedTab = c.dataset.feed; stopFeed(); renderFeed(); }; });
