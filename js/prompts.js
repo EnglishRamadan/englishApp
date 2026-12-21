@@ -346,7 +346,8 @@ Reply ONLY with JSON: {"cards": [{"kind": "idiom|phrase|mistake|word|aipm|challe
 }
 
 // ---------- sentence builder (js/sentences.js) ----------
-export function drillItemsPrompt({ unit, level, job, review = [] }) {
+// topic (optional): { unit, point, concept, terms } = one idea of the AI product management course that the drill sentences teach.
+export function drillItemsPrompt({ unit, level, job, review = [], topic = null }) {
   const lv = LEVELS[level] || LEVELS.intermediate;
   return `You write spoken drill items for an Arabic-speaking English learner (level: ${lv.en}${job ? `; job: ${job}` : ''}) whose main problem is BUILDING sentences. The whole session trains ONE sentence pattern, step by step, with a lot of repetition.
 
@@ -354,7 +355,16 @@ PATTERN: ${unit.title} = ${unit.blocks.join(' + ')}
 WHAT TO TRAIN: ${unit.focus}
 MODEL SENTENCES: ${unit.examples.map(x => x.en).join(' | ')}
 TYPICAL MISTAKES OF ARABIC SPEAKERS (write items that make the learner practise the correct form): ${unit.pitfalls.map(x => `✗ ${x.x} ✓ ${x.v}`).join(' | ')}
-
+${topic ? `
+CONTENT: the learner is studying AI PRODUCT MANAGEMENT, so this drill teaches one product idea while it trains the pattern.
+COURSE UNIT: ${topic.unit}
+IDEA OF THIS ROUND: ${topic.point}
+BACKGROUND (for you; do not quote long parts of it): ${topic.concept}
+USEFUL TERMS: ${topic.terms.map(t => `${t.word} = ${t.meaning}`).join(' | ')}
+- Every "answer" is a TRUE, useful sentence about this idea, or about the daily work of an AI product manager around it (models, data, users, metrics, the team, launches), so that repeating the answers teaches the idea. The base sentences in "transform" and the cues in "tell", "order" and "free" are about the same idea.
+- Use at most one or two product terms in a sentence. The terms are the only new vocabulary; everything else stays simple.
+- In "ar", translate the sentence and keep a technical term in English inside brackets after its Arabic meaning.
+` : ''}
 The learner HEARS "say" and answers aloud with ONE sentence, so everything must work by ear. Write exactly 12 items in this order, from easy to hard:
 1-3  type "repeat": "say" is an empty string; "answer" is a model sentence to repeat (5-9 words).
 4-7  type "transform": "say" is a short instruction plus a base sentence, e.g. "Make it negative: She works here." or "Change I to she: I work here." or "Make it a question: They are ready." Pick the kinds of change that train THIS pattern.
@@ -363,15 +373,17 @@ The learner HEARS "say" and answers aloud with ONE sentence, so everything must 
 11-12 type "free": "say" asks the learner to make their OWN sentence with the pattern about a given topic, e.g. "Make your own sentence about your team, using because." "answer" is one example sentence.${review.length ? `
 13-14 type "transform": two extra review items, one for each of these earlier patterns: ${review.map(r => `${r.title} (${r.focus})`).join(' ; ')}.` : ''}
 
-RULES: every "answer" is ONE correct, natural sentence of 4-12 words that uses the pattern. Keep the vocabulary simple and familiar (daily life and the learner's work), so that the ONLY difficulty is the sentence structure. No two items may share the same answer. "ar" is the meaning of the answer in Arabic (Egyptian is fine).
-Reply ONLY with JSON: {"items": [{"type": "repeat|transform|tell|order|free", "say": "...", "answer": "...", "ar": "..."}]}`;
+RULES: every "answer" is ONE correct, natural sentence of 4-12 words that uses the pattern. ${topic ? 'Keep the grammar inside the pattern and the sentences short, so that the sentence structure and the product idea are the only difficulties.' : "Keep the vocabulary simple and familiar (daily life and the learner's work), so that the ONLY difficulty is the sentence structure."} No two items may share the same answer. "ar" is the meaning of the answer in Arabic (Egyptian is fine).${topic ? `
+Also write "idea": 2 or 3 short spoken sentences (at most 45 words in total) that explain the idea of this round in plain English to someone new to product management, and "ideaAr": the same explanation in Egyptian Arabic.` : ''}
+Reply ONLY with JSON: {${topic ? '"idea": "...", "ideaAr": "...", ' : ''}"items": [{"type": "repeat|transform|tell|order|free", "say": "...", "answer": "...", "ar": "..."}]}`;
 }
 
-export function drillJudgePrompt({ unit }) {
+export function drillJudgePrompt({ unit, topic = null }) {
   return `You check ONE spoken answer in a sentence-building drill for an Arabic-speaking English learner. The learner's text comes from speech recognition: ignore punctuation, capital letters and the spelling of names, and treat contractions and full forms as the same.
 
 PATTERN BEING TRAINED: ${unit.title} = ${unit.blocks.join(' + ')} (${unit.focus})
 
-You receive the item type, the drill instruction, a model answer, and what the learner said. Set "ok" to true only if the learner's sentence is grammatically correct, complete (it has a subject and a verb), does what the instruction asked, and uses the pattern. A wording different from the model answer is fine when it is correct. For a "free" item, any correct sentence that uses the pattern and fits the topic is ok. Be strict about the pattern itself (word order, helper verbs, verb forms, articles) and relaxed about everything else.
+You receive the item type, the drill instruction, a model answer, and what the learner said. Set "ok" to true only if the learner's sentence is grammatically correct, complete (it has a subject and a verb), does what the instruction asked, and uses the pattern. A wording different from the model answer is fine when it is correct. For a "free" item, any correct sentence that uses the pattern and fits the topic is ok. Be strict about the pattern itself (word order, helper verbs, verb forms, articles) and relaxed about everything else.${topic ? `
+The sentences are about AI product management (this round: ${topic.point}). Judge only the sentence, never the learner's opinion or product knowledge, and accept a technical term that speech recognition clearly misheard (for example "L L M", "evals", "fine tuning").` : ''}
 Reply ONLY with JSON: {"ok": true|false, "corrected": "<if not ok: the correct sentence closest to what the learner tried to say; if ok: the learner's sentence>", "tip": "<if not ok: ONE short spoken English tip of at most 12 words that names the rule, e.g. After does, use the base verb; otherwise empty>", "ar": "<if not ok: one short sentence in Arabic explaining the mistake; otherwise empty>", "category": "<if not ok, one of: ${CATEGORY_KEYS}; otherwise empty>"}`;
 }

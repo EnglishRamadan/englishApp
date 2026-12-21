@@ -4,7 +4,7 @@ import { NEWS_DEFAULT_TOPICS, NEWS_DEFAULT_TOPICS_AR, NEWS_DEFAULT_FEEDS_AR, NEW
 import { SOUND_ITEMS, SOUND_GROUPS, SOUND_TRAPS, soundSentence, judgeSound, soundVerdict } from './sounds.js';
 import { SB_UNITS, SB_STAGES, SB_PASS, sbUnitById, nextSbUnit, sbScenario } from './sentences.js';
 import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
-import { AIPM, aiUnitById, nextAiUnit } from './aipm.js';
+import { AIPM, AI_IDEAS, aiUnitById, nextAiUnit, aiIdeaAt } from './aipm.js';
 import { adhkarList, periodForNow, PERIOD_AR } from './adhkar.js';
 import { blobStore } from './blobstore.js';
 import { PROVIDERS, getProvider, providerList, extractJSON, ProviderError, lastUsage } from './providers.js';
@@ -13,7 +13,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.12.0';
+const VERSION = '2.13.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -1463,7 +1463,10 @@ async function callListen() {
 }
 
 // ---------- sentence builder (one pattern at a time: cue → answer → correction → repeat) ----------
-function sbState() { const s = store.getExtra('sb') || {}; return { current: s.current || null, units: s.units || {} }; }
+function sbState() { const s = store.getExtra('sb') || {}; return { current: s.current || null, units: s.units || {}, pm: { n: Number(s.pm?.n) || 0 } }; }
+// What the drill sentences talk about: ideas of the AI product management course, one per round, or everyday sentences.
+const sbTopic = () => (store.settings.sbTopic === 'general' ? 'general' : 'aipm');
+function sbIdea() { const n = sbState().pm.n % AI_IDEAS.length; const idea = aiIdeaAt(n); const u = aiUnitById(idea.unitId); return { ...idea, n, concept: u.concept.replace(/\s+/g, ' ').slice(0, 2200), terms: u.terms.slice(0, 10) }; }
 function currentSbUnit() { const s = sbState(); return sbUnitById(s.current) || SB_UNITS.find(u => !s.units[u.id]?.passedAt) || SB_UNITS[0]; }
 function sbPassedCount() { const s = sbState(); return SB_UNITS.filter(u => s.units[u.id]?.passedAt).length; }
 const ltr = (t) => `\u2066${t}\u2069`; // keeps an English title in its own order inside Arabic text
@@ -1474,6 +1477,10 @@ function renderSbCard() {
   $('#sb-card-n').textContent = `${u.n}/${SB_UNITS.length}`;
   $('#sb-card-title').textContent = ltr(`${u.n}. ${u.title}`);
   $('#sb-card-sub').textContent = `${u.ar}${st?.runs ? ` · آخر نتيجة ${st.last}% (محتاج ${SB_PASS}% عشان تعدّي)` : ' · نمط واحد في المرة: اسمع، كوّن الجملة، واتصحّح وكرّر'}`;
+  const pm = sbTopic() === 'aipm'; const idea = pm ? sbIdea() : null;
+  $$('#sb-topic .chip').forEach(c => { c.classList.toggle('active', c.dataset.topic === sbTopic()); c.onclick = () => { store.setSettings({ sbTopic: c.dataset.topic }); renderSbCard(); }; });
+  $('#sb-card-idea').hidden = !pm;
+  if (pm) { const box = $('#sb-card-idea'); box.innerHTML = ''; box.append(el('div', { text: `💡 فكرة الجولة الجاية (${idea.n + 1}/${AI_IDEAS.length}) من «${idea.unitAr}»:` }), el('div', { dir: 'ltr', style: 'text-align:left;margin-top:2px', text: idea.point })); }
   $('#sb-card-progress i').style.width = `${Math.round(passed / SB_UNITS.length * 100)}%`;
   $('#btn-sb-main').textContent = st?.runs ? '🧱 كمّل التمرين' : '🧱 ابدأ التمرين';
   $('#btn-sb-main').onclick = () => startSb(u);
@@ -1486,6 +1493,7 @@ function renderSbPath() {
   st.append(el('div', { class: 'eyebrow', text: `🧱 بناء الجملة · ${passed}/${SB_UNITS.length} نمط اتقنته` }),
     el('b', { text: `النمط الحالي: ${ltr(cur.title)}` }),
     el('div', { class: 'progress' }, [el('i', { style: `width:${Math.round(passed / SB_UNITS.length * 100)}%; background:#d97706` })]),
+    el('p', { class: 'muted small', text: sbTopic() === 'aipm' ? `🤖 الجمل دلوقتي عن AI Product Management: كل جولة بتشرح فكرة واحدة من المنهج (${sbIdea().n + 1}/${AI_IDEAS.length}) وكل الجمل اللي بتكوّنها عنها. تقدر ترجّعها جمل عامة من كارت الكورس في الرئيسية.` : '💬 الجمل دلوقتي عامة. تقدر تخليها عن AI Product Management من كارت الكورس في الرئيسية.' }),
     el('p', { class: 'muted small', text: `كورس لحاجة واحدة بس: إزاي تكوّن الجملة صح. كل تمرين نمط واحد: تكرّر جمل نموذجية، تحوّل (نفي / سؤال / زمن)، تكوّن الجملة من إشارة، ترتّب كلمات، وتعمل جملتك. كل غلطة بتتصحح وتكرر الصح مرتين، والجملة بترجعلك تاني في نفس التمرين. تعدّي النمط لما تجيب ${SB_PASS}% من أول محاولة.` }),
     el('div', { class: 'row gap wrap' }, [el('button', { class: 'btn primary', onclick: () => startSb(cur) }, '🧱 ابدأ التمرين'), el('button', { class: 'btn', onclick: () => openUnit(cur.id) }, 'افتح النمط الحالي')]));
   const box = $('#path-levels'); box.innerHTML = '';
@@ -1540,16 +1548,18 @@ async function drillPrepare({ voice = false } = {}) {
   try {
     const st = sbState();
     const review = SB_UNITS.filter(u => st.units[u.id]?.passedAt && u.id !== unit.id).sort(() => Math.random() - 0.5).slice(0, 2);
-    const data = extractJSON(await ask({ system: drillItemsPrompt({ unit, level: store.settings.level, job: learnerJob(), review }), messages: [{ role: 'user', content: 'Write the items now.' }] }));
+    const topic = sbTopic() === 'aipm' ? sbIdea() : null;
+    const data = extractJSON(await ask({ system: drillItemsPrompt({ unit, level: store.settings.level, job: learnerJob(), review, topic }), messages: [{ role: 'user', content: 'Write the items now.' }] }));
     const seen = new Set();
     const items = (Array.isArray(data?.items) ? data.items : []).map(x => ({ type: DRILL_LABEL[x?.type] ? x.type : 'transform', say: normSpace(x?.say), answer: normSpace(x?.answer), ar: normSpace(x?.ar) }))
       .filter(x => x.answer && (x.type === 'repeat' || x.say) && !seen.has(canon(x.answer)) && seen.add(canon(x.answer))).slice(0, 14);
     if (items.length < 6) throw new Error('رد غير متوقع من الموديل');
     if (session !== sess) return;
-    sess.drill = { unitId: unit.id, items, queue: items.map((_, i) => i), phase: 'answer', target: '', tries: 0, reps: 0, first: {}, returns: {} };
+    const idea = topic ? normSpace(data?.idea).slice(0, 420) : ''; const ideaAr = topic ? normSpace(data?.ideaAr).slice(0, 420) : '';
+    sess.drill = { unitId: unit.id, items, queue: items.map((_, i) => i), phase: 'answer', target: '', tries: 0, reps: 0, first: {}, returns: {}, topic: topic ? { unitId: topic.unitId, unit: topic.unit, point: topic.point, n: topic.n } : null, idea };
     store.updateSession(sess.id, { drill: sess.drill });
-    const introText = `Pattern ${unit.n}: ${unit.title}. ${unit.intro}`;
-    const intro = { id: uid(), role: 'assistant', text: introText, visual: sbFormula(unit), ar: unit.why };
+    const introText = `Pattern ${unit.n}: ${unit.title}. ${unit.intro}${topic ? ` Today's product idea, from the unit ${topic.unit}. ${idea || topic.point} Now let's build sentences about it.` : ''}`;
+    const intro = { id: uid(), role: 'assistant', text: introText, visual: sbFormula(unit), ar: unit.why + (topic ? ` 💡 فكرة الجولة: ${ideaAr || topic.point}` : '') };
     sess.messages.push(intro); typing.remove(); renderMessage(intro); scrollBottom();
     lastCoachText = introText; $('#drive-coach').textContent = introText; showDriveVisual(sbFormula(unit));
     if (voice) startCall(); // busy is still true, so listening starts after the first cue
@@ -1585,7 +1595,7 @@ async function drillAsk(prefix = '') {
 }
 async function drillJudge(unit, it, heard) {
   try {
-    const data = extractJSON(await ask({ system: drillJudgePrompt({ unit }), messages: [{ role: 'user', content: `ITEM TYPE: ${it.type}\nINSTRUCTION: ${it.say || 'Repeat the sentence.'}\nMODEL ANSWER: ${it.answer}\nLEARNER SAID: ${heard}` }] }));
+    const data = extractJSON(await ask({ system: drillJudgePrompt({ unit, topic: session?.drill?.topic || null }), messages: [{ role: 'user', content: `ITEM TYPE: ${it.type}\nINSTRUCTION: ${it.say || 'Repeat the sentence.'}\nMODEL ANSWER: ${it.answer}\nLEARNER SAID: ${heard}` }] }));
     if (data && typeof data.ok === 'boolean') {
       const corrected = normSpace(data.corrected) || it.answer;
       if (!data.ok && sameSentence(corrected, heard)) return { ok: true };
@@ -1656,6 +1666,7 @@ function drillReport(sess) {
     const st = sbState(); const u = st.units[unit.id] || { runs: 0, best: 0 };
     u.runs++; u.last = pct; u.best = Math.max(u.best || 0, pct); if (passed && !u.passedAt) u.passedAt = Date.now();
     st.units[unit.id] = u;
+    if (d.topic && complete) st.pm.n = (d.topic.n + 1) % AI_IDEAS.length; // the next round moves on to the next idea
     const cur = currentSbUnit();
     if (passed && cur.id === unit.id && next) st.current = next.id; else if (!st.current) st.current = cur.id;
     store.setExtra('sb', st);
@@ -1663,7 +1674,7 @@ function drillReport(sess) {
   const mistakes = sess.messages.filter(m => m.correction?.hasError).slice(0, 6).map(m => ({ original: m.correction.original, corrected: m.correction.corrected, note: m.correction.explanation }));
   return {
     score: Math.round(pct / 10), summary: `نمط ${ltr(unit.title)}: جاوبت ${right} من ${answered} صح من أول محاولة (${pct}%). ${passed ? (next ? `عدّيت النمط ✅ والجاي: ${ltr(next.title)}.` : 'خلّصت الكورس كله ✅') : complete ? `محتاج ${SB_PASS}% عشان تعدّي، فهنكرر النمط ده تاني.` : 'التمرين مخلصش، كمّله المرة الجاية.'}`,
-    strengths: [], mistakes, tips: passed ? ['كرّر الجمل اللي غلطت فيها بصوت عالي مرتين قبل ما تبدأ النمط الجاي.'] : ['التكرار هو الحل: اعمل نفس التمرين تاني، الجمل هتتغير بس النمط واحد.'],
+    strengths: d.topic ? [`💡 فكرة الجولة من ${ltr(d.topic.unit)}: ${ltr(d.idea || d.topic.point)}`] : [], mistakes, tips: passed ? ['كرّر الجمل اللي غلطت فيها بصوت عالي مرتين قبل ما تبدأ النمط الجاي.'] : ['التكرار هو الحل: اعمل نفس التمرين تاني، الجمل هتتغير بس النمط واحد.'],
     phrases: d.items.filter(x => x.type === 'repeat').slice(0, 3).map(x => x.answer), drill: { unitId: unit.id, pct, passed, answered, right, nextId: passed && next ? next.id : null },
   };
 }

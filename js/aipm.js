@@ -161,5 +161,8 @@ Leading the change is part of the job. Set realistic expectations with executive
 ];
 
 export const AI_UNITS = AIPM;
+// One idea per sentence-builder round: every key point of every unit, in course order.
+export const AI_IDEAS = AIPM.flatMap(u => u.keyPoints.map((point, i) => ({ unitId: u.id, unitN: u.n, unit: u.title, unitAr: u.ar, point, i, of: u.keyPoints.length })));
+export function aiIdeaAt(n) { return AI_IDEAS[((Number(n) || 0) % AI_IDEAS.length + AI_IDEAS.length) % AI_IDEAS.length]; }
 export function aiUnitById(id) { return AIPM.find(u => u.id === id) || null; }
 export function nextAiUnit(id) { const i = AIPM.findIndex(u => u.id === id); return i >= 0 ? AIPM[i + 1] || null : null; }
