@@ -541,3 +541,7 @@ div.news-tail { padding: 8px 0; }
 .snd-miss { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .snd-group .tag.ok { background: rgba(16,185,129,.16); color: var(--accent); }
 .snd-group .tag.bad { background: rgba(220,38,38,.12); color: var(--danger); }
+
+/* drive: count a misheard drill answer as right */
+#drive-right { width: 100%; margin-bottom: 12px; font-size: 20px; padding: 20px 10px; }
+.drive-btn.ok { background: #065f46; border-color: transparent; }

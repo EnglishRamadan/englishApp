@@ -13,7 +13,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.13.0';
+const VERSION = '2.14.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -1050,6 +1050,7 @@ function hideDrive() {
   clearInterval(driveTimer); driveTimer = null;
 }
 function setDriveState(text, cls = '') {
+  syncDriveRight();
   const d = $('#drive-state'); if (!d) return;
   d.textContent = text; d.className = 'drive-state ' + cls;
 }
@@ -1579,7 +1580,9 @@ async function drillAsk(prefix = '') {
   const timeUp = driveMode && sess.plannedMin && Date.now() - sess.startedAt >= sess.plannedMin * 60000; // the clock only rules while driving
   if (!d.queue.length || timeUp) return drillFinish(prefix);
   const idx = d.queue[0]; const it = d.items[idx]; const unit = sbUnitById(d.unitId);
+  const seq = drillSeq;
   d.phase = 'answer'; d.target = ''; d.tries = 0; d.reps = 0;
+  syncDriveRight();
   const cue = it.type === 'repeat' ? `Repeat: ${it.answer}` : it.say;
   const left = new Set(d.queue).size; const pos = d.items.length - left + 1;
   const msg = { id: uid(), role: 'assistant', text: cue, tag: `${DRILL_LABEL[it.type]} · ${pos}/${d.items.length}${d.returns[idx] ? ' · رجعتلك تاني' : ''}`, ar: it.type === 'repeat' || it.type === 'tell' ? it.ar : '' };
@@ -1591,7 +1594,55 @@ async function drillAsk(prefix = '') {
   busy = true; setCallState('🔊 اسمع وجاوب…');
   await drillSpeak(`${prefix} ${cue}`.trim(), it.type === 'repeat');
   busy = false;
+  if (seq !== drillSeq) return;
   if (callMode && session === sess) callListen();
+}
+// ✅ "I said it right" (drive screen): the speech engine misheard a correct answer.
+// Counts the sentence as right on the first try, drops its correction, and moves on.
+// Pressed late, after the drill already moved to the next sentence, it fixes the one just missed.
+let drillSeq = 0;      // bumped by the button: a turn in flight then gives up instead of also moving on
+let drillInTurn = false;
+function syncDriveRight() { const b = $('#drive-right'); if (b) b.hidden = !(session?.mode === 'drill' && session.drill); }
+function drillClearMiss(sess, msgId) {
+  const m = msgId && sess.messages.find(x => x.id === msgId);
+  if (!m) return;
+  m.correction = { hasError: false }; m.counted = true;
+  const old = $(`.msg[data-id="${m.id}"]`); if (!old) return;
+  renderMessage(m); // appended at the end: move it back to where the old bubble was
+  const fresh = $$(`.msg[data-id="${m.id}"]`).pop();
+  if (fresh && fresh !== old) old.replaceWith(fresh);
+}
+async function drillCountRight() {
+  const sess = session; const d = sess?.drill;
+  if (!d || !d.queue.length || restarting || d.counting) return;
+  const cur = d.queue[0];
+  const mark = (idx) => { if (d.first[idx] !== true) d.overrides = (d.overrides || 0) + 1; d.first[idx] = true; };
+  if (d.phase === 'answer' && !drillInTurn && d.lastMiss && d.lastMiss.idx !== cur) { // the sentence before this one
+    mark(d.lastMiss.idx);
+    d.queue = d.queue.filter(i => i !== d.lastMiss.idx); delete d.returns[d.lastMiss.idx];
+    drillClearMiss(sess, d.lastMiss.msgId); d.lastMiss = null;
+    store.updateSession(sess.id, { messages: sess.messages, drill: d });
+    toast('✅ الجملة اللي فاتت اتحسبت صح');
+    return;
+  }
+  d.counting = true;
+  try {
+    speech.unlockAudio();
+    const seq = ++drillSeq;
+    await speech.stopListening();
+    const t0 = Date.now();
+    do { speech.stopSpeaking(); await new Promise(r => setTimeout(r, 120)); } while (busy && Date.now() - t0 < 8000); // a turn in flight lets go first
+    if (session !== sess || seq !== drillSeq || d.queue[0] !== cur) return;
+    mark(cur);
+    const lastUser = [...sess.messages].reverse().find(m => m.role === 'user');
+    drillClearMiss(sess, d.lastMiss?.idx === cur ? d.lastMiss.msgId : (drillInTurn || d.phase === 'repeat') ? lastUser?.id : null);
+    d.lastMiss = null; drillInTurn = false;
+    d.queue.shift(); d.phase = 'answer'; d.target = '';
+    store.updateSession(sess.id, { messages: sess.messages, drill: d });
+    setCallState('✅ اتحسبت صح');
+  } finally { d.counting = false; }
+  busy = false;
+  return drillAsk('Okay, counted as correct.');
 }
 async function drillJudge(unit, it, heard) {
   try {
@@ -1608,6 +1659,7 @@ async function drillTurn(heard) {
   const sess = session; if (!sess?.drill || busy) return;
   const d = sess.drill; if (!d.queue.length) return;
   const idx = d.queue[0]; const it = d.items[idx]; const unit = sbUnitById(d.unitId);
+  const seq = drillSeq; drillInTurn = true;
   busy = true; setCallState('💭 بصحّح…');
   speech.stopSpeaking();
   const userMsg = { id: uid(), role: 'user', text: heard };
@@ -1621,7 +1673,8 @@ async function drillTurn(heard) {
     else if (sameSentence(heard, it.answer)) v = { ok: true };
     else if (it.type === 'repeat') { const { score, missed } = wordDiff(canon(it.answer), canon(heard)); v = score >= 0.85 ? { ok: true } : { ok: false, corrected: it.answer, tip: missed.length ? `Watch: ${missed.slice(0, 3).join(', ')}.` : '', ar: missed.length ? `الكلمات اللي اختلفت: ${missed.join('، ')}` : '', category: 'pronunciation' }; }
     else v = await drillJudge(unit, it, heard);
-    if (session !== sess) { busy = false; return; }
+    if (session !== sess || seq !== drillSeq) { busy = false; return; }
+    if (d.lastMiss && d.lastMiss.idx !== idx) d.lastMiss = null; // a new sentence was answered: the earlier miss is settled
     if (d.first[idx] === undefined) d.first[idx] = !!v.ok;
     if (v.ok) {
       userMsg.correction = { hasError: false };
@@ -1629,6 +1682,7 @@ async function drillTurn(heard) {
       d.queue.shift(); advance = true;
     } else {
       d.phase = 'repeat'; d.target = v.corrected || it.answer; d.tries = 0; d.reps = 0;
+      if (!v.skipped) d.lastMiss = { idx, msgId: userMsg.id };
       if (!v.skipped) userMsg.correction = { hasError: true, original: heard, corrected: d.target, explanation: v.ar || '', better: '', category: CATEGORIES[v.category] ? v.category : '' };
       const tip = v.tip ? v.tip.replace(/[.!\s]*$/, '. ') : '';
       feedback = `${v.skipped ? 'No problem.' : 'Not quite.'} ${tip}Say: ${d.target}`;
@@ -1646,11 +1700,13 @@ async function drillTurn(heard) {
   const aiMsg = { id: uid(), role: 'assistant', text: feedback }; // in the chat the correction sits under the learner's bubble; the fix card is for the drive screen
   sess.messages.push(aiMsg); renderMessage(aiMsg); scrollBottom();
   store.updateSession(sess.id, { messages: sess.messages, drill: d });
+  drillInTurn = false;
   if (advance) { busy = false; return drillAsk(feedback); }
   lastCoachText = feedback; $('#drive-coach').textContent = feedback; showDriveVisual(visual || sbFormula(unit));
   setCallState('🔊 اسمع وكرّر…');
   await drillSpeak(feedback, true);
   busy = false;
+  if (seq !== drillSeq) return;
   if (callMode && session === sess) callListen();
 }
 // Result of a drill session (also when it is ended early); saves progress once.
@@ -1673,7 +1729,7 @@ function drillReport(sess) {
   }
   const mistakes = sess.messages.filter(m => m.correction?.hasError).slice(0, 6).map(m => ({ original: m.correction.original, corrected: m.correction.corrected, note: m.correction.explanation }));
   return {
-    score: Math.round(pct / 10), summary: `نمط ${ltr(unit.title)}: جاوبت ${right} من ${answered} صح من أول محاولة (${pct}%). ${passed ? (next ? `عدّيت النمط ✅ والجاي: ${ltr(next.title)}.` : 'خلّصت الكورس كله ✅') : complete ? `محتاج ${SB_PASS}% عشان تعدّي، فهنكرر النمط ده تاني.` : 'التمرين مخلصش، كمّله المرة الجاية.'}`,
+    score: Math.round(pct / 10), summary: `نمط ${ltr(unit.title)}: جاوبت ${right} من ${answered} صح من أول محاولة (${pct}%)${d.overrides ? `، منهم ${d.overrides} حسبتهم إنت صح بالزر` : ''}. ${passed ? (next ? `عدّيت النمط ✅ والجاي: ${ltr(next.title)}.` : 'خلّصت الكورس كله ✅') : complete ? `محتاج ${SB_PASS}% عشان تعدّي، فهنكرر النمط ده تاني.` : 'التمرين مخلصش، كمّله المرة الجاية.'}`,
     strengths: d.topic ? [`💡 فكرة الجولة من ${ltr(d.topic.unit)}: ${ltr(d.idea || d.topic.point)}`] : [], mistakes, tips: passed ? ['كرّر الجمل اللي غلطت فيها بصوت عالي مرتين قبل ما تبدأ النمط الجاي.'] : ['التكرار هو الحل: اعمل نفس التمرين تاني، الجمل هتتغير بس النمط واحد.'],
     phrases: d.items.filter(x => x.type === 'repeat').slice(0, 3).map(x => x.answer), drill: { unitId: unit.id, pct, passed, answered, right, nextId: passed && next ? next.id : null },
   };
@@ -1830,6 +1886,7 @@ function bindChat() {
   $('#btn-call-end').onclick = () => endCall();
   $('#btn-call-restart').onclick = restartSession;
   $('#drive-restart').onclick = restartSession;
+  $('#drive-right').onclick = drillCountRight;
   $('#drive-end').onclick = async () => { const sess = session; await endCall(); if (sess) endSession(sess); else hideDrive(); };
   $('#drive-repeat').onclick = async () => { if (!lastCoachText || busy) return; speech.unlockAudio(); await speech.stopListening(); busy = true; try { await speech.speak(lastCoachText, { rate: store.settings.ttsRate }); } catch {} busy = false; if (callMode) callListen(); };
   $('#btn-end').onclick = async () => { if (session && await confirmDialog('إنهاء المحادثة', 'هنعمل تقرير سريع عن الجلسة. نقفل؟')) endSession(); };
