@@ -591,3 +591,5 @@ div.news-tail { padding: 8px 0; }
 .q-bar { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 3px; height: 100%; font-size: 11px; color: var(--muted); }
 .q-bar i { display: block; width: 70%; border-radius: 6px 6px 2px 2px; background: #d97706; min-height: 3px; }
 #check-actions { grid-template-columns: 1fr 1fr; }
+#check-actions .drive-btn { font-size: 18px; padding: 22px 6px; }
+#check-stop, #check-next[hidden] + #check-skip { grid-column: 1 / -1; }

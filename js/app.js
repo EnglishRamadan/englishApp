@@ -1,7 +1,7 @@
 import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt, capsulesPrompt, visualRules, drillItemsPrompt, drillJudgePrompt } from './prompts.js';
 import { renderVisual, makePhotoFinder } from './visuals.js';
 import { NEWS_DEFAULT_TOPICS, NEWS_DEFAULT_TOPICS_AR, NEWS_DEFAULT_FEEDS_AR, NEWS_FEED_SUGGESTIONS_AR, NEWS_DEFAULT_ACCOUNTS, NEWS_SOURCES, parseTopics, parseFeeds, loadNews, dedupe, rankNews, timeAgo, bskyFindAccounts, isArabic, newsWords, NEWS_SECTIONS, NEWS_TIERS, findCity, getWeather, weatherInfo } from './news.js';
-import { PRAYERS, PRAYER_STATUS, FALLBACK_TIMES, SURAHS, RECITERS, dayKey, keyDate, addDays, dayNameAr, prayerLabel, prayerDue, pendingPrayers, setPrayer, prayerStats, fetchPrayerTimes, surahUrl, quranSecs, quranPos, quranJuz, quranDefaults, quranPlan, quranMark, checkinOpener, worshipCheckPrompt, readCheckin } from './worship.js';
+import { PRAYERS, PRAYER_STATUS, FALLBACK_TIMES, SURAHS, RECITERS, dayKey, keyDate, addDays, dayNameAr, prayerLabel, prayerDue, pendingPrayers, setPrayer, prayerStats, fetchPrayerTimes, surahUrl, quranSecs, quranPos, quranJuz, quranDefaults, quranPlan, quranMark, prayerQuestion, prayerAck, prayerTurnPrompt, quranTurnPrompt, QURAN_QUESTION, readCheckin } from './worship.js';
 import { SOUND_ITEMS, SOUND_GROUPS, SOUND_TRAPS, soundSentence, judgeSound, soundVerdict } from './sounds.js';
 import { SB_UNITS, SB_STAGES, SB_PASS, sbUnitById, nextSbUnit, sbScenario } from './sentences.js';
 import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
@@ -14,7 +14,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.15.0';
+const VERSION = '2.15.1';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -1891,7 +1891,8 @@ function bindChat() {
   $('#btn-call-restart').onclick = restartSession;
   $('#drive-restart').onclick = restartSession;
   $('#drive-right').onclick = drillCountRight;
-  $('#check-skip').onclick = () => { if (!wsCheck) return; wsCheck.skip = true; speech.stopSpeaking(); wsCheck.cancel?.(); };
+  $('#check-skip').onclick = () => { if (!wsCheck) return; wsCheck.jump = true; speech.stopSpeaking(); wsCheck.cancel?.(); };
+  $('#check-next').onclick = () => { if (!wsCheck) return; wsCheck.next = true; speech.stopSpeaking(); wsCheck.cancel?.(); };
   $('#check-stop').onclick = () => { if (!wsCheck) return; wsCheck.stop = true; speech.stopSpeaking(); wsCheck.cancel?.(); };
   $('#drive-end').onclick = async () => { const sess = session; await endCall(); if (sess) endSession(sess); else hideDrive(); };
   $('#drive-repeat').onclick = async () => { if (!lastCoachText || busy) return; speech.unlockAudio(); await speech.stopListening(); busy = true; try { await speech.speak(lastCoachText, { rate: store.settings.ttsRate }); } catch {} busy = false; if (callMode) callListen(); };
@@ -2793,9 +2794,10 @@ function wsQuranTab() {
 }
 
 // ----- the spoken check-in before the adhkar -----
-function setCheckUI(on, period) {
+function setCheckUI(on) {
   $('#check-actions').hidden = !on; $('#drive-main-actions').hidden = on;
-  if (on) { $('#adhkar-actions').hidden = true; showDriveVisual(null); $('#check-skip').textContent = period ? '⏭ تخطّي للأذكار' : '⏭ تخطّي'; }
+  $('#drive .drive-hint').style.visibility = on ? 'hidden' : '';
+  if (on) { $('#adhkar-actions').hidden = true; showDriveVisual(null); }
   for (const id of ['#drive-coach', '#drive-you']) { $(id).classList.toggle('ar', on); $(id).dir = on ? 'rtl' : 'ltr'; }
 }
 function wsListen(ck) {
@@ -2808,8 +2810,9 @@ function wsListen(ck) {
     Promise.resolve(speech.startListening({ lang: 'ar', onPartial: (t) => { $('#drive-you').textContent = t; }, onFinal: (t) => end(t), onState: (st) => { if (st === 'idle') setTimeout(() => end(''), 400); }, onError: (msg) => { $('#drive-you').textContent = '⚠️ ' + msg; } })).catch(() => end(''));
   });
 }
-// Asks about the prayers whose time has come and are not recorded (yesterday and today), then once a
-// day about Quran heard outside the app. Returns 'ok', 'skip' (nothing to ask / not possible) or 'stop'.
+// Asks, ONE prayer at a time, about the prayers whose time has come and are not recorded (yesterday and
+// today). The Quran question comes only after the last prayer, or when the user presses the move button.
+// Returns 'ok', 'skip' (nothing to ask / not possible) or 'stop'.
 async function worshipCheckin(period, manual = false) {
   if (wsCheck || adhkar || session) return 'skip';
   if (!manual && store.settings.worshipCheck === false) return 'skip';
@@ -2825,39 +2828,79 @@ async function worshipCheckin(period, manual = false) {
     return 'skip';
   }
   speech.unlockAudio(); quranPause();
-  const ck = wsCheck = { stop: false, skip: false, cancel: null };
-  showDrive(); setCheckUI(true, period); keepAwake(true);
-  $('#drive-title').textContent = '🕌 متابعة الصلاة والقرآن'; $('#drive-timer').textContent = '';
+  // stop = end everything · jump = leave this part (prayers → Quran → adhkar) · next = leave this prayer
+  const ck = wsCheck = { stop: false, jump: false, next: false, cancel: null };
+  showDrive(); setCheckUI(true); keepAwake(true);
+  $('#drive-timer').textContent = '';
   const canAr = speech.canSpeakArabic();
   const sayIt = async (text) => {
     $('#drive-coach').textContent = text; $('#drive-you').textContent = ''; setDriveState('🔊 اسمع…', 'speaking');
     if (canAr) { try { await speech.speak(text, { lang: 'ar', rate: 1 }); } catch {} } else await wsSleep(Math.min(6000, 1200 + text.length * 45));
   };
-  const system = worshipCheckPrompt({ pending, today, askQuran, at: SURAHS[plan0.at.s - 1] });
-  const talk = []; let say = checkinOpener({ pending, period, today, askQuran }); let question = say; let closing = ''; let silent = 0;
+  const setPart = (part, title) => {
+    ck.jump = false; ck.next = false;
+    $('#drive-title').textContent = title; $('#check-next').hidden = part !== 'prayers';
+    $('#check-skip').textContent = part === 'prayers' && askQuran ? '📖 انتقل للقرآن' : period ? '⏭ ابدأ الأذكار' : '⏭ تخطّي';
+  };
+  const readAnswer = async (system, talk, note = '') => readCheckin(extractJSON(await ask({ system, messages: [{ role: 'user', content: `CONVERSATION SO FAR:\n${talk.join('\n')}\n\n${note}Reply with the JSON now.` }] })), pending);
+  let carry = period === 'e' ? 'مساء الخير.' : period === 'm' ? 'صباح الخير.' : ''; // said right before the next question
+  let abort = false; // no answer twice in a row, or the model failed: no more questions
   try {
-    for (let turn = 0; turn < 6 && !ck.stop && !ck.skip; turn++) {
-      await sayIt(say); if (ck.stop || ck.skip) break;
-      const heard = normSpace(await wsListen(ck)); if (ck.stop || ck.skip) break;
-      if (!heard) { if (++silent >= 2) break; say = `مسمعتكش. ${question}`; continue; }
-      silent = 0; $('#drive-you').textContent = heard; talk.push(`Coach: ${question}`, `User: ${heard}`);
-      setDriveState('💭 بسجّل…');
-      let r;
-      try { r = readCheckin(extractJSON(await ask({ system, messages: [{ role: 'user', content: `CONVERSATION SO FAR:\n${talk.join('\n')}\n\nReply with the JSON now.` }] })), pending); }
-      catch (e) { toast('⚠️ ' + errText(e), 4000); break; }
-      if (ck.stop) break;
-      w = wsState();
-      for (const x of r.prayers) setPrayer(w.prayers, x.date, x.key, { s: x.s, j: x.j, m: x.m });
-      if (askQuran && r.surah) quranMark(w.quran, r.finished ? (r.surah < 114 ? { s: r.surah + 1, f: 0 } : { s: 114, f: 1 }) : { s: r.surah, f: 0 }, new Date(), 'heard');
-      if (askQuran && r.quranAnswered) w.asked = { [`q-${today}`]: true };
-      wsSave(w);
-      if (r.done || !r.say) { closing = r.say || 'تمام، سجّلت.'; break; }
-      say = question = r.say;
+    // 1) the prayers, one by one
+    for (let i = 0; i < pending.length && !ck.stop && !ck.jump && !abort; i++) {
+      const p = pending[i];
+      if (wsState().prayers[p.date]?.[p.key]) continue; // an earlier answer already covered it
+      setPart('prayers', `🕌 الصلاة ${i + 1} من ${pending.length}`);
+      const q = prayerQuestion(p, today); const system = prayerTurnPrompt({ pending, current: p, today });
+      let line = `${carry} ${q}`.trim(); carry = '';
+      const talk = []; let silent = 0; let tries = 0;
+      while (true) {
+        await sayIt(line); if (ck.stop || ck.jump || ck.next) break;
+        const heard = normSpace(await wsListen(ck)); if (ck.stop || ck.jump || ck.next) break;
+        if (!heard) { if (++silent >= 2) { abort = true; break; } line = `مسمعتكش. ${q}`; continue; }
+        silent = 0; tries++; $('#drive-you').textContent = heard; talk.push(`Coach: ${line}`, `User: ${heard}`);
+        setDriveState('💭 بسجّل…');
+        let r;
+        try { r = await readAnswer(system, talk, tries >= 3 ? 'This is the last attempt for this prayer: record it with what you have (an unknown detail is false), or leave it out if the status itself is unknown. ' : ''); }
+        catch (e) { toast('⚠️ ' + errText(e), 4000); abort = true; break; }
+        if (ck.stop) break;
+        w = wsState();
+        for (const x of r.prayers) setPrayer(w.prayers, x.date, x.key, { s: x.s, j: x.j, m: x.m });
+        wsSave(w);
+        const e = w.prayers[p.date]?.[p.key];
+        if (e) { carry = r.prayers.length > 1 ? `سجّلت ${r.prayers.length === 2 ? 'صلاتين' : r.prayers.length + ' صلوات'} زي ما قلت.` : prayerAck(p, e); break; }
+        if (r.move) { ck.jump = true; break; }
+        if (r.skip || tries >= 3) { carry = `هنسيب ${prayerLabel(p.key, p.date)} دلوقتي.`; break; }
+        line = r.say || `مفهمتش. ${q}`;
+      }
     }
-    if (!ck.stop && !ck.skip) {
+    // 2) Quran heard outside the app: only after the prayers, or when the user pressed the move button
+    if (askQuran && !ck.stop && !abort) {
+      setPart('quran', '📖 القرآن');
+      let line = `${carry} ${QURAN_QUESTION}`.trim(); carry = '';
+      const system = quranTurnPrompt({ at: SURAHS[plan0.at.s - 1] }); const talk = []; let silent = 0;
+      for (let turn = 0; turn < 3; turn++) {
+        await sayIt(line); if (ck.stop || ck.jump) break;
+        const heard = normSpace(await wsListen(ck)); if (ck.stop || ck.jump) break;
+        if (!heard) { if (++silent >= 2) break; line = `مسمعتكش. ${QURAN_QUESTION}`; turn--; continue; }
+        silent = 0; $('#drive-you').textContent = heard; talk.push(`Coach: ${line}`, `User: ${heard}`);
+        setDriveState('💭 بسجّل…');
+        let r;
+        try { r = await readAnswer(system, talk); } catch (e) { toast('⚠️ ' + errText(e), 4000); break; }
+        if (ck.stop) break;
+        w = wsState(); const before = w.quran.max;
+        if (r.surah) quranMark(w.quran, r.finished ? (r.surah < 114 ? { s: r.surah + 1, f: 0 } : { s: 114, f: 1 }) : { s: r.surah, f: 0 }, new Date(), 'heard');
+        if (r.quranAnswered) w.asked = { [`q-${today}`]: true };
+        wsSave(w);
+        if (r.surah) carry = w.quran.max > before ? `سجّلت إنك وصلت سورة ${SURAHS[r.surah - 1].ar}.` : `سورة ${SURAHS[r.surah - 1].ar} قبل موضعك في الختمة، فسبت الموضع زي ما هو.`;
+        if (r.done || !r.say || r.surah) break;
+        line = r.say;
+      }
+    }
+    if (!ck.stop && !ck.jump) {
       const plan = quranPlan(wsState().quran);
-      const ward = plan.finished ? '' : plan.todayLeftMin < 1 ? 'وخلصت ورد القرآن النهاردة.' : `ورد القرآن النهاردة ${fmtMin(plan.goalMin)}، وموضعك سورة ${SURAHS[plan.at.s - 1].ar}.`;
-      await sayIt(`${closing || 'تمام.'} ${ward}${period ? ' نبدأ الأذكار.' : ''}`.replace(/\s+/g, ' ').trim());
+      const ward = plan.finished ? '' : plan.todayLeftMin < 1 ? 'خلصت ورد القرآن النهاردة.' : `ورد القرآن النهاردة ${fmtMin(plan.goalMin)}، وموضعك سورة ${SURAHS[plan.at.s - 1].ar}.`;
+      await sayIt(`${carry || 'تمام.'} ${ward}${period ? ' نبدأ الأذكار.' : ''}`.replace(/\s+/g, ' ').trim());
     }
   } finally {
     wsCheck = null;

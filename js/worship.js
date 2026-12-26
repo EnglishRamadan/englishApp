@@ -155,25 +155,46 @@ export function quranMark(q, pos, now = new Date(), mode = 'play') {
 
 // ---------- the spoken check-in before the adhkar ----------
 const pendingLabel = (p, today) => `${prayerLabel(p.key, p.date)} ${p.date === today ? 'النهاردة' : 'امبارح'}`;
-export function checkinOpener({ pending, period, today, askQuran }) {
-  const hello = period === 'e' ? 'مساء الخير.' : period === 'm' ? 'صباح الخير.' : 'أهلاً.';
-  if (!pending.length) return askQuran ? `${hello} سمعت قرآن برّه التطبيق من آخر مرة؟ لو آه، وصلت لحد سورة إيه؟` : '';
-  const names = pending.map(p => pendingLabel(p, today));
-  const list = names.length > 1 ? `${names.slice(0, -1).join('، ')} و${names[names.length - 1]}` : names[0];
-  return `${hello} نسجّل الصلاة الأول: ${list}. قولّي كل صلاة: في وقتها ولا بعد وقتها، جماعة ولا لوحدك، وفي المسجد ولا لأ.`;
+// One question per prayer; the app decides the order, the model only reads the answer.
+export function prayerQuestion(p, today) { return `${pendingLabel(p, today)}: صليتها في وقتها؟ جماعة؟ وفي المسجد؟`; }
+export function prayerAck(p, e) {
+  const where = e.s === 'missed' ? '' : e.m ? (e.j ? '، جماعة في المسجد' : '، في المسجد لوحدك') : e.j ? '، جماعة برّه المسجد' : '، لوحدك';
+  return `سجّلت ${prayerLabel(p.key, p.date)}: ${{ ontime: 'في وقتها', late: 'بعد وقتها', missed: 'ما اتصلتش' }[e.s]}${where}.`;
 }
-export function worshipCheckPrompt({ pending, today, askQuran, at }) {
-  return `You run a very short spoken check-in in Egyptian Arabic with a Muslim user who keeps his own record of prayers and Quran listening. It happens by voice, right before his adhkar, often while he is driving. You are a warm, neutral record keeper: never preach, never judge, and never comment on a late or missed prayer. Every line you say is one short sentence, two at most.
+export const QURAN_QUESTION = 'سمعت قرآن برّه التطبيق من آخر مرة؟ لو آه، وصلت لحد سورة إيه؟';
+export function prayerTurnPrompt({ pending, current, today }) {
+  const others = pending.filter(p => p !== current);
+  return `You help a Muslim user keep his own prayer record by voice, in Egyptian Arabic, right before his adhkar, often while he is driving. The app asks about ONE prayer at a time and you only turn his spoken answer into a record. You are a neutral record keeper: never preach, never judge, and never comment on a late or missed prayer.
 
-PRAYERS STILL TO RECORD:
-${pending.length ? pending.map(p => `- ${p.date} ${p.key} = ${pendingLabel(p, today)}`).join('\n') : '(none)'}
-For each one you need "status": "ontime" (prayed inside its time), "late" (prayed after its time ended) or "missed" (not prayed). When it was prayed you also need "jamaah" (true = in congregation, false = alone) and "mosque" (true = in the mosque, false = anywhere else).
-HOW TO READ HIS ANSWERS: "في المسجد" alone means mosque true and jamaah true. "في البيت", "في الشغل" or "لوحدي" means mosque false, and jamaah false unless he says he prayed with others. A general answer ("كلهم في المسجد في وقتهم", "كله تمام في وقته") covers every prayer it can apply to. If he says he has not prayed one YET and will pray it, leave that prayer out completely. The text comes from speech recognition and may misspell words: use common sense.
-QURAN: ${askQuran ? `when the prayers are clear, ask ONCE whether he listened to Quran outside the app since last time and which surah he reached. In the plan he is now at surah ${at.n} (${at.ar}). If he names a surah, put its number (1-114) in "quranSurah", and set "quranFinished" to true if he finished that surah, false if he is at its start or inside it. Set "quranAnswered" to true as soon as he has answered this question, whatever the answer.` : 'do not ask about Quran; keep "quranSurah" null.'}
+THE PRAYER BEING ASKED ABOUT NOW: ${current.date} ${current.key} = ${pendingLabel(current, today)}
+OTHER PRAYERS NOT RECORDED YET (the app asks about each of them later, on its own):
+${others.length ? others.map(p => `- ${p.date} ${p.key} = ${pendingLabel(p, today)}`).join('\n') : '(none)'}
+
+A record needs "status": "ontime" (prayed inside its time), "late" (prayed after its time ended) or "missed" (not prayed). When it was prayed it also needs "jamaah" (true = in congregation, false = alone) and "mosque" (true = in the mosque, false = anywhere else).
+HOW TO READ HIS ANSWER:
+- "آه", "تمام", "في وقتها", "الحمد لله" mean ontime. "متأخر", "بعد وقتها", "قضاء" mean late. "لأ", "ما صليتهاش", "فاتتني" mean missed.
+- "في المسجد" alone means mosque true, jamaah true and, unless he says it was late, ontime. "جماعة" without a place means jamaah true, mosque false.
+- "في البيت", "في الشغل" or "لوحدي" means mosque false, and jamaah false unless he says he prayed with others.
+- If he prayed it but did not say whether it was in congregation or where, do NOT record it yet: put in "say" one short question in Egyptian Arabic asking only for the missing part, naming the prayer.
+- If his answer is not understandable, put in "say" a short request to repeat, naming the prayer.
+- Record one of the OTHER prayers only when he clearly speaks about it by name or says something that covers it ("كلهم", "كل صلوات امبارح", "والباقي زيها"). Never guess the other prayers from an answer about this one.
+- If he says he has not prayed it YET and will pray it, or that he does not want to answer now, set "skip" to true and record nothing for it.
+- Set "move" to true only when he clearly asks to leave the prayers and go on (to the Quran or the adhkar).
+The text comes from speech recognition and may misspell words: use common sense.
+
+You receive what was said about this prayer so far. Reply ONLY with JSON:
+{"prayers": [{"date": "YYYY-MM-DD", "prayer": "fajr|dhuhr|asr|maghrib|isha", "status": "ontime|late|missed", "jamaah": true, "mosque": true}], "skip": false, "move": false, "say": ""}
+"prayers" holds only what is clear, only for prayers listed above. "say" stays empty when the prayer asked about is recorded, skipped, or he asked to move on.`;
+}
+export function quranTurnPrompt({ at }) {
+  return `You help a Muslim user keep his own record of Quran listening by voice, in Egyptian Arabic, right before his adhkar, often while he is driving. You are a warm, neutral record keeper: never preach or judge. Every line you say is one short sentence.
+
+He was asked whether he listened to Quran outside the app since last time and which surah he reached. In his plan he is now at surah ${at.n} (${at.ar}).
+If he names a surah, put its number (1-114) in "quranSurah", and set "quranFinished" to true if he finished that surah, false if he is at its start or inside it. If he says he listened but names no surah, ask ONCE which surah he reached. Set "quranAnswered" to true as soon as he has answered the question, whatever the answer. The text comes from speech recognition and may misspell surah names: use common sense.
 
 You receive the whole conversation so far. Reply ONLY with JSON:
-{"prayers": [{"date": "YYYY-MM-DD", "prayer": "fajr|dhuhr|asr|maghrib|isha", "status": "ontime|late|missed", "jamaah": true, "mosque": true}], "quranSurah": null, "quranFinished": false, "quranAnswered": false, "say": "...", "done": false}
-"prayers" holds EVERYTHING understood so far in the whole conversation, only for prayers in the list above, and only when the status is clear. "say" is your next line in Egyptian Arabic: ask only for what is still missing, one question at a time, naming the prayer. Never ask the same thing more than twice: if it is still unclear, leave it out and move on. When nothing is left to ask, set "done" to true and make "say" a short closing such as "تمام، سجّلت."`;
+{"quranSurah": null, "quranFinished": false, "quranAnswered": false, "say": "", "done": false}
+"say" is your next question in Egyptian Arabic, only when something is still missing. Never ask the same thing more than twice. When nothing is left to ask, set "done" to true and leave "say" empty.`;
 }
 // keep only well-formed records for prayers that were actually asked about
 export function readCheckin(data, pending) {
@@ -181,5 +202,5 @@ export function readCheckin(data, pending) {
   const prayers = (Array.isArray(data?.prayers) ? data.prayers : []).map(x => ({ date: String(x?.date || ''), key: String(x?.prayer || '').toLowerCase(), s: String(x?.status || '').toLowerCase(), j: x?.jamaah === true, m: x?.mosque === true }))
     .filter(x => ok.has(`${x.date}|${x.key}`) && PRAYER_STATUS[x.s] && !seen.has(`${x.date}|${x.key}`) && seen.add(`${x.date}|${x.key}`));
   const n = Math.round(Number(data?.quranSurah));
-  return { prayers, surah: n >= 1 && n <= 114 ? n : null, finished: data?.quranFinished === true, quranAnswered: data?.quranAnswered === true || (n >= 1 && n <= 114), say: String(data?.say || '').replace(/\s+/g, ' ').trim().slice(0, 300), done: data?.done === true };
+  return { prayers, surah: n >= 1 && n <= 114 ? n : null, finished: data?.quranFinished === true, quranAnswered: data?.quranAnswered === true || (n >= 1 && n <= 114), say: String(data?.say || '').replace(/\s+/g, ' ').trim().slice(0, 300), done: data?.done === true, skip: data?.skip === true, move: data?.move === true };
 }
