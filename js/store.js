@@ -12,6 +12,7 @@ const DEFAULTS = {
     autoSpeak: true,
     autoSend: true,
     callMode: false,
+    worshipCheck: true, // ask about prayers and Quran by voice when the adhkar start
     sbTopic: 'aipm', // what the sentence-builder drills talk about: 'aipm' (AI product management ideas) or 'general'
     voiceEngine: 'auto',   // auto | browser | openai
     voiceKey: '',

@@ -13,6 +13,7 @@ export async function initArtifactSpeech() {
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
 
 export function canListen() { return !!artifactDictation || !!cloudCfg || !!SR; }
+export function canListenArabic() { return !artifactDictation && (!!cloudCfg || !!SR); }
 export function canSpeak() { return !!artifactTTS || !!cloudCfg || ('speechSynthesis' in window); }
 
 // ---- word tracking (for highlighting the word being spoken) ----
@@ -50,9 +51,10 @@ export function engineName() { return artifactDictation ? 'Claude dictation' : c
 
 // start listening; callbacks: onPartial(text), onFinal(text), onState('listening'|'idle', reason).
 // onAudio(blob, seconds) hands over the recording itself; only the cloud engine has one.
-export async function startListening({ onPartial, onFinal, onState, onError, onAudio }) {
+// lang: 'en' (default) or 'ar'; the artifact's dictation is English only.
+export async function startListening({ onPartial, onFinal, onState, onError, onAudio, lang = 'en' }) {
   if (listening || cloudListening) return;
-  if (!artifactDictation && cloudCfg) return cloudStartListening({ onPartial, onFinal, onState, onError, onAudio });
+  if (!artifactDictation && cloudCfg) return cloudStartListening({ onPartial, onFinal, onState, onError, onAudio, lang });
   if (artifactDictation) {
     const d = artifactDictation;
     if (!d.__wired) {
@@ -78,7 +80,7 @@ export async function startListening({ onPartial, onFinal, onState, onError, onA
   if (!SR) { onError?.('المتصفح ده مش بيدعم التعرف على الكلام. جرّب Chrome على أندرويد أو Safari على iOS.'); return; }
   rec = new SR();
   const r = rec; // ignore late events from a recognizer that already ended
-  rec.lang = 'en-US';
+  rec.lang = lang === 'ar' ? 'ar-SA' : 'en-US';
   rec.interimResults = true;
   rec.continuous = false;
   rec.maxAlternatives = 1;
@@ -291,7 +293,7 @@ function extFor(mime) {
   return 'wav';
 }
 
-async function cloudStartListening({ onPartial, onFinal, onState, onError, onAudio }) {
+async function cloudStartListening({ onPartial, onFinal, onState, onError, onAudio, lang = 'en' }) {
   if (cloudListening) return;
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { onError?.('المتصفح ده مش بيدعم تسجيل الصوت.'); onState?.('idle', 'audio-capture'); return; }
   let stream;
@@ -340,7 +342,7 @@ async function cloudStartListening({ onPartial, onFinal, onState, onError, onAud
     try { onAudio?.(blob, dur / 1000); } catch {}
     onPartial?.('… بحوّل الكلام لنص');
     try {
-      const text = await transcribe(blob, extFor(blob.type));
+      const text = await transcribe(blob, extFor(blob.type), null, lang);
       try { usageCb?.({ type: 'stt', seconds: dur / 1000, model: cloudCfg.sttModel || 'gpt-4o-mini-transcribe' }); } catch {}
       if (text) { onFinal?.(text); onState?.('idle', 'final'); }
       else onState?.('idle', 'no-speech');
@@ -394,13 +396,13 @@ export async function transcribeAgain(blob, model, seconds = 0) {
   return text;
 }
 
-async function transcribe(blob, ext, model) {
+async function transcribe(blob, ext, model, lang = 'en') {
   const fd = new FormData();
   fd.append('file', blob, `speech.${ext}`);
   fd.append('model', model || cloudCfg.sttModel || 'gpt-4o-mini-transcribe');
-  fd.append('language', 'en');
+  fd.append('language', lang === 'ar' ? 'ar' : 'en');
   fd.append('response_format', 'json');
-  fd.append('prompt', 'An English learner practising conversation.');
+  fd.append('prompt', lang === 'ar' ? 'متابعة الصلاة والقرآن: الفجر، الظهر، العصر، المغرب، العشاء، جماعة، في المسجد، في وقتها، سورة.' : 'An English learner practising conversation.');
   const res = await fetch(`${cloudCfg.baseUrl}/audio/transcriptions`, { method: 'POST', headers: { authorization: `Bearer ${cloudCfg.apiKey}` }, body: fd });
   if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
   const j = await res.json();

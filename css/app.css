@@ -545,3 +545,49 @@ div.news-tail { padding: 8px 0; }
 /* drive: count a misheard drill answer as right */
 #drive-right { width: 100%; margin-bottom: 12px; font-size: 20px; padding: 20px 10px; }
 .drive-btn.ok { background: #065f46; border-color: transparent; }
+
+/* worship: prayers and Quran plan */
+.ws-card { border-inline-start: 4px solid #0d9488; }
+.ws-dots { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.ws-dot { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); }
+.ws-dot i { font-style: normal; font-size: 11px; }
+.ws-dot.ontime { background: rgba(16,185,129,.16); border-color: transparent; }
+.ws-dot.late { background: rgba(245,158,11,.2); border-color: transparent; }
+.ws-dot.missed { background: rgba(220,38,38,.14); border-color: transparent; }
+.ws-dot.future { opacity: .5; }
+.ws-datenav { display: flex; align-items: center; gap: 10px; text-align: center; margin-bottom: 12px; }
+.ws-prayer { border-inline-start: 4px solid var(--line); display: grid; gap: 10px; }
+.ws-prayer.ontime { border-inline-start-color: var(--accent); }
+.ws-prayer.late { border-inline-start-color: var(--warn); }
+.ws-prayer.missed { border-inline-start-color: var(--danger); }
+.ws-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.ws-chips .chip { padding: 6px 11px; }
+.ws-chips .chip:disabled { opacity: .4; }
+.ws-chips .chip.s-ontime.active { background: var(--accent); }
+.ws-chips .chip.s-late.active { background: var(--warn); color: #1f2937; }
+.ws-chips .chip.s-missed.active { background: var(--danger); }
+.ws-chips .chip.s-j.active, .ws-chips .chip.s-m.active { background: #0d9488; }
+.ws-note { margin: -4px 4px 12px; }
+.ws-grid { display: grid; grid-template-columns: auto repeat(7, 1fr); gap: 6px 4px; align-items: center; justify-items: center; margin-top: 10px; }
+.ws-grid > span { justify-self: start; }
+.ws-day { border: none; background: none; font: inherit; font-size: 12px; color: var(--muted); padding: 2px 0; cursor: pointer; }
+.ws-day.on { color: var(--primary); font-weight: 800; }
+.ws-cell { width: 26px; height: 26px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-style: normal; font-size: 12px; background: var(--line); }
+.ws-cell.ontime { background: var(--accent); }
+.ws-cell.late { background: var(--warn); }
+.ws-cell.missed { background: var(--danger); }
+.ws-cell.none { background: transparent; border: 1.5px dashed var(--muted); }
+.ws-cell.future { opacity: .35; }
+.ws-legend { display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.ws-legend .ws-cell { width: 14px; height: 14px; border-radius: 4px; }
+.ws-big { font-size: 22px; }
+.ws-today { margin: 12px 0 8px; padding: 12px; border-radius: 12px; background: var(--bg); }
+.q-player { display: grid; gap: 6px; }
+.q-player input[type=range] { width: 100%; direction: ltr; }
+.q-controls { display: flex; gap: 8px; justify-content: center; align-items: center; margin-top: 6px; }
+.q-controls .q-play { width: 72px; height: 56px; font-size: 24px; border-radius: 16px; padding: 0; }
+.q-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.q-week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; align-items: end; height: 120px; margin-top: 10px; }
+.q-bar { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 3px; height: 100%; font-size: 11px; color: var(--muted); }
+.q-bar i { display: block; width: 70%; border-radius: 6px 6px 2px 2px; background: #d97706; min-height: 3px; }
+#check-actions { grid-template-columns: 1fr 1fr; }

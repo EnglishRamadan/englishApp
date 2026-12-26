@@ -1,6 +1,7 @@
 import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt, capsulesPrompt, visualRules, drillItemsPrompt, drillJudgePrompt } from './prompts.js';
 import { renderVisual, makePhotoFinder } from './visuals.js';
 import { NEWS_DEFAULT_TOPICS, NEWS_DEFAULT_TOPICS_AR, NEWS_DEFAULT_FEEDS_AR, NEWS_FEED_SUGGESTIONS_AR, NEWS_DEFAULT_ACCOUNTS, NEWS_SOURCES, parseTopics, parseFeeds, loadNews, dedupe, rankNews, timeAgo, bskyFindAccounts, isArabic, newsWords, NEWS_SECTIONS, NEWS_TIERS, findCity, getWeather, weatherInfo } from './news.js';
+import { PRAYERS, PRAYER_STATUS, FALLBACK_TIMES, SURAHS, RECITERS, dayKey, keyDate, addDays, dayNameAr, prayerLabel, prayerDue, pendingPrayers, setPrayer, prayerStats, fetchPrayerTimes, surahUrl, quranSecs, quranPos, quranJuz, quranDefaults, quranPlan, quranMark, checkinOpener, worshipCheckPrompt, readCheckin } from './worship.js';
 import { SOUND_ITEMS, SOUND_GROUPS, SOUND_TRAPS, soundSentence, judgeSound, soundVerdict } from './sounds.js';
 import { SB_UNITS, SB_STAGES, SB_PASS, sbUnitById, nextSbUnit, sbScenario } from './sentences.js';
 import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
@@ -13,7 +14,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.14.0';
+const VERSION = '2.15.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -71,6 +72,7 @@ function showView(name) {
   if (name === 'news') renderNews();
   if (currentView !== 'feed') stopFeed();
   if (name === 'sound') renderSound(); else stopSound();
+  if (name === 'worship') renderWorship();
   if (name === 'unit') renderUnit(openUnitId);
   if (name === 'chat') openChat();
   if (name === 'scenarios') renderScenarios();
@@ -178,7 +180,8 @@ function renderHome() {
   $$('#drive-track .chip').forEach(c => { c.classList.toggle('active', c.dataset.track === (store.settings.driveTrack || 'english')); c.onclick = () => { store.setSettings({ driveTrack: c.dataset.track }); renderHome(); }; });
   // adhkar are separate from studying: two buttons, the one for the current time is highlighted
   const nowP = periodForNow();
-  for (const p of ['m', 'e']) { const b = $(`#btn-adhkar-${p}`); b.classList.toggle('primary', p === nowP); b.onclick = () => playAdhkar(p); }
+  for (const p of ['m', 'e']) { const b = $(`#btn-adhkar-${p}`); b.classList.toggle('primary', p === nowP); b.onclick = () => startAdhkar(p); }
+  renderWorshipCard();
   const au = store.settings.adhkarAudio || {};
   const src = (p) => au[p]?.kind === 'file' ? 'ملف صوتي' : au[p]?.kind === 'sc' ? 'ساوند كلاود' : au[p]?.kind === 'url' ? 'رابط صوتي' : 'صوت آلي';
   $('#adhkar-card-note').textContent = `منفصلة عن الدراسة، بتتحكم في سرعتها. الصباح: ${src('m')} · المساء: ${src('e')}`;
@@ -607,6 +610,7 @@ let session = null;
 let busy = false;
 
 async function startSession(scenario, { drive = false, minutes = null, quiet = false, extra = {}, briefing = true, voice = false } = {}) {
+  quranPause();
   speech.unlockAudio();
   if (!providerReady()) {
     modal({ title: 'محتاج نضبط الذكاء الاصطناعي الأول', body: 'افتح الإعدادات واختار المزوّد (Claude أو GPT أو Ollama) وحط المفتاح أو عنوان الخادم.', actions: [{ label: 'الإعدادات', primary: true, onClick: () => showView('settings') }] });
@@ -1887,6 +1891,8 @@ function bindChat() {
   $('#btn-call-restart').onclick = restartSession;
   $('#drive-restart').onclick = restartSession;
   $('#drive-right').onclick = drillCountRight;
+  $('#check-skip').onclick = () => { if (!wsCheck) return; wsCheck.skip = true; speech.stopSpeaking(); wsCheck.cancel?.(); };
+  $('#check-stop').onclick = () => { if (!wsCheck) return; wsCheck.stop = true; speech.stopSpeaking(); wsCheck.cancel?.(); };
   $('#drive-end').onclick = async () => { const sess = session; await endCall(); if (sess) endSession(sess); else hideDrive(); };
   $('#drive-repeat').onclick = async () => { if (!lastCoachText || busy) return; speech.unlockAudio(); await speech.stopListening(); busy = true; try { await speech.speak(lastCoachText, { rate: store.settings.ttsRate }); } catch {} busy = false; if (callMode) callListen(); };
   $('#btn-end').onclick = async () => { if (session && await confirmDialog('إنهاء المحادثة', 'هنعمل تقرير سريع عن الجلسة. نقفل؟')) endSession(); };
@@ -2407,6 +2413,7 @@ function sndIntro() {
   ]);
 }
 function sndStart(ids) {
+  quranPause();
   speech.unlockAudio();
   for (const id of ids || Object.keys(snd.results)) { sndFree(snd.results[id]); delete snd.results[id]; }
   snd.order = ids || SOUND_ITEMS.map(x => x.id);
@@ -2543,6 +2550,336 @@ function sndReport() {
     el('button', { class: 'btn', id: 'snd-again', onclick: () => sndStart() }, 'أعد الاختبار كله'),
   ]));
   return card;
+}
+
+// ---------- worship: the five prayers and the Quran listening plan ----------
+let wsTab = 'prayer', wsDate = null, wsCheck = null;
+const wsMem = { key: '', times: null, method: '', loading: false, failAt: 0 };
+const wsSleep = (ms) => new Promise(r => setTimeout(r, ms));
+const fmtMin = (m) => (m >= 90 ? `${Math.floor(m / 60)} س ${Math.round(m % 60)} د` : `${Math.max(0, Math.round(m))} دقيقة`);
+function wsState() { const w = store.getExtra('worship') || {}; return { prayers: w.prayers || {}, quran: quranDefaults(w.quran), asked: w.asked || {} }; }
+function wsSave(w) { store.setExtra('worship', w); }
+// today's prayer times for the city chosen on the weather tab; rough clock times until then
+function wsTimes() {
+  const p = wxPlace(); if (!p) return FALLBACK_TIMES;
+  const key = `${dayKey()}|${p.lat}|${p.lon}`;
+  if (wsMem.key === key && wsMem.times) return wsMem.times;
+  const c = store.getExtra('prayerTimes');
+  if (c?.key === key && c.times) { Object.assign(wsMem, { key, times: c.times, method: c.method || '' }); return c.times; }
+  if (!wsMem.loading && Date.now() - wsMem.failAt > 60000) {
+    wsMem.loading = true;
+    fetchPrayerTimes(p.lat, p.lon).then((r) => {
+      Object.assign(wsMem, { key, times: r.times, method: r.method }); store.setExtra('prayerTimes', { key, times: r.times, method: r.method });
+      if (currentView === 'worship') renderWorship(); else if (currentView === 'home') renderWorshipCard();
+    }).catch(() => { wsMem.failAt = Date.now(); }).finally(() => { wsMem.loading = false; });
+  }
+  return c?.times || FALLBACK_TIMES; // yesterday's times are closer than the rough ones
+}
+const wsTimesReal = () => { const p = wxPlace(); return !!p && !!wsMem.times && wsMem.key === `${dayKey()}|${p.lat}|${p.lon}`; };
+function wsRefresh() { if (currentView === 'worship') { const y = window.scrollY; renderWorship(); window.scrollTo(0, y); } else if (currentView === 'home') renderWorshipCard(); }
+
+function renderWorshipCard() {
+  const w = wsState(); const now = new Date(); const today = dayKey(now); const times = wsTimes();
+  const dots = $('#ws-card-dots'); dots.innerHTML = '';
+  for (const p of PRAYERS) {
+    const e = w.prayers[today]?.[p.key]; const due = prayerDue(today, p.key, now, times);
+    dots.append(el('span', { class: 'ws-dot ' + (e ? e.s : due ? 'none' : 'future') }, [el('i', { text: e?.m ? '🕌' : e?.j ? '👥' : '' }), prayerLabel(p.key, today)]));
+  }
+  const plan = quranPlan(w.quran, now);
+  $('#ws-card-quran').textContent = plan.finished ? '📖 ختمت الختمة ✅'
+    : `📖 الختمة ${plan.pct}% · ورد النهاردة ${fmtMin(plan.goalMin)} (سمعت ${fmtMin(plan.todayMin)}) · ${plan.overdue ? 'رمضان دخل' : `فاضل ${plan.daysLeft} يوم على رمضان`}`;
+  $('#ws-card-progress i').style.width = `${plan.pct}%`;
+  const playing = !!qAudio && !qAudio.paused;
+  $('#btn-ws-play').textContent = playing ? '⏸ وقّف التلاوة' : `▶️ كمّل: ${SURAHS[w.quran.pos.s - 1].ar}`;
+  $('#btn-ws-play').onclick = () => { if (qAudio && !qAudio.paused) quranPause(); else quranLoad(true); };
+  $('#btn-ws-prayer').onclick = () => { wsTab = 'prayer'; wsDate = null; showView('worship'); };
+  $('#btn-ws-quran').onclick = () => { wsTab = 'quran'; showView('worship'); };
+}
+function renderWorship() {
+  $$('#ws-tabs .chip').forEach(c => { c.classList.toggle('active', c.dataset.ws === wsTab); c.onclick = () => { wsTab = c.dataset.ws; renderWorship(); window.scrollTo(0, 0); }; });
+  const box = $('#ws-body'); box.innerHTML = '';
+  box.append(wsTab === 'quran' ? wsQuranTab() : wsPrayerTab());
+}
+
+// ----- prayers -----
+function wsPrayerTab() {
+  const w = wsState(); const now = new Date(); const today = dayKey(now); const date = wsDate && wsDate <= today ? wsDate : today; const times = wsTimes();
+  const set = (key, patch) => { const x = wsState(); setPrayer(x.prayers, date, key, patch); wsSave(x); wsRefresh(); };
+  const wrap = el('div', { class: 'ws-wrap' });
+  wrap.append(el('div', { class: 'ws-datenav' }, [
+    el('button', { class: 'btn icon', 'aria-label': 'اليوم السابق', onclick: () => { wsDate = addDays(date, -1); renderWorship(); } }, '→'),
+    el('b', { class: 'grow', id: 'ws-date', text: dayNameAr(date, today) }),
+    el('button', { class: 'btn icon', 'aria-label': 'اليوم التالي', disabled: date >= today, onclick: () => { wsDate = addDays(date, 1); renderWorship(); } }, '←'),
+  ]));
+  const chip = (label, cls, on, onclick, disabled) => el('button', { class: `chip ${cls}${on ? ' active' : ''}`, disabled, onclick }, label);
+  for (const p of PRAYERS) {
+    const e = w.prayers[date]?.[p.key] || null; const due = prayerDue(date, p.key, now, times); const off = !e || e.s === 'missed';
+    wrap.append(el('div', { class: 'card ws-prayer ' + (e ? e.s : ''), 'data-prayer': p.key }, [
+      el('div', { class: 'row between' }, [el('b', { text: prayerLabel(p.key, date) }), el('span', { class: 'muted small', text: date !== today ? '' : `${wsTimesReal() ? times[p.key] : ''}${due ? '' : ' · لسه ما دخلش وقتها'}` })]),
+      el('div', { class: 'ws-chips' }, Object.entries(PRAYER_STATUS).map(([s, label]) => chip(label, 's-' + s, e?.s === s, () => set(p.key, { s: e?.s === s ? null : s })))),
+      el('div', { class: 'ws-chips' }, [chip('👥 جماعة', 's-j', !!e?.j, () => set(p.key, { j: !e.j }), off), chip('🕌 في المسجد', 's-m', !!e?.m, () => set(p.key, e.m ? { m: false } : { m: true }), off)]),
+    ]));
+  }
+  if (!wsTimesReal()) wrap.append(el('div', { class: 'card' }, [
+    el('div', { class: 'muted small', text: wxPlace() ? 'مواقيت الصلاة لسه ما اتحمّلتش، فالتطبيق ماشي على مواقيت تقريبية.' : 'التطبيق ماشي على مواقيت تقريبية. حدّد مدينتك عشان يعرف وقت كل صلاة بالظبط.' }),
+    el('button', { class: 'btn', style: 'margin-top:8px', onclick: () => modal({ title: 'مدينتك', body: wxPicker(true, () => { wsMem.key = ''; wsRefresh(); }), actions: [{ label: 'إغلاق' }] }) }, '📍 حدّد المدينة'),
+  ]));
+  else wrap.append(el('div', { class: 'muted small ws-note', text: `المواقيت: ${wxPlace().name}${wsMem.method ? ' · ' + wsMem.method : ''}` }));
+
+  const st = prayerStats(w.prayers, now, times, 7);
+  const grid = el('div', { class: 'ws-grid' });
+  grid.append(el('span'), ...st.grid.map(d => el('button', { class: 'ws-day' + (d.date === date ? ' on' : ''), onclick: () => { wsDate = d.date; renderWorship(); window.scrollTo(0, 0); } }, keyDate(d.date).toLocaleDateString('ar-EG', { weekday: 'short' }))));
+  PRAYERS.forEach((p, i) => grid.append(el('span', { class: 'small', text: p.ar }), ...st.grid.map(d => { const c = d.cells[i]; return el('i', { class: 'ws-cell ' + (c.e ? c.e.s : c.due ? 'none' : 'future'), text: c.e?.m ? '🕌' : c.e?.j ? '👥' : '' }); })));
+  wrap.append(el('div', { class: 'card' }, [
+    el('div', { class: 'eyebrow', text: '📊 آخر 7 أيام' }), grid,
+    el('div', { class: 'ws-legend small muted' }, [el('i', { class: 'ws-cell ontime' }), 'في وقتها', el('i', { class: 'ws-cell late' }), 'بعد وقتها', el('i', { class: 'ws-cell missed' }), 'ما اتصلتش', el('i', { class: 'ws-cell none' }), 'مش متسجلة']),
+    el('div', { class: 'stats', style: 'margin-top:10px' }, [['في وقتها', st.pctOntime], ['جماعة', st.pctJamaah], ['في المسجد', st.pctMosque]].map(([t, v]) => el('div', { class: 'stat' }, [el('b', { text: `${v}%` }), el('span', { text: t })]))),
+    el('div', { class: 'muted small', style: 'margin-top:6px', text: `النسب من ${st.due} صلاة دخل وقتها في الأيام دي، متسجل منها ${st.logged}.` }),
+  ]));
+  wrap.append(el('div', { class: 'card' }, [
+    el('label', { class: 'row gap', style: 'align-items:flex-start' }, [el('input', { type: 'checkbox', id: 'ws-check-on', checked: store.settings.worshipCheck !== false, onchange: (ev) => store.setSettings({ worshipCheck: ev.target.checked }) }), el('span', { text: 'اسألني بالصوت عن الصلاة والقرآن مع بداية أذكار الصباح والمساء' })]),
+    el('button', { class: 'btn', id: 'ws-check-now', style: 'margin-top:10px', onclick: () => worshipCheckin(null, true) }, '🎙️ سجّل بالصوت دلوقتي'),
+  ]));
+  return wrap;
+}
+
+// ----- Quran: plan -----
+function wsPlanNodes(q, plan) {
+  const at = SURAHS[plan.at.s - 1]; const end = SURAHS[plan.goalEnd.s - 1];
+  const deadline = keyDate(plan.deadline).toLocaleDateString('ar-EG', { day: 'numeric', month: 'long' });
+  if (plan.finished) return [
+    el('div', { class: 'eyebrow', text: '📖 ختمة السماع' }), el('b', { class: 'ws-big', text: '✅ ختمت القرآن سماع' }), el('div', { class: 'muted', text: 'تقبّل الله.' }),
+    el('button', { class: 'btn', style: 'margin-top:10px', onclick: async () => { if (!await confirmDialog('ختمة جديدة', 'هنبدأ من سورة الفاتحة ونحسب الخطة من النهاردة.')) return; const w = wsState(); quranMark(w.quran, { s: 1, f: 0 }, new Date(), 'set'); wsSave(w); quranPause(); qp.ready = false; if (qAudio) qAudio.dataset.url = ''; wsRefresh(); } }, '🔁 ابدأ ختمة جديدة'),
+  ];
+  const share = plan.day.goal ? Math.min(100, Math.round(plan.todayDone / plan.day.goal * 100)) : 100;
+  return [
+    el('div', { class: 'eyebrow', text: '📖 ختمة سماع قبل رمضان' }),
+    el('div', { class: 'row between' }, [el('b', { class: 'ws-big', text: `${plan.pct}%` }), el('span', { class: 'muted small', text: `الجزء ${quranJuz(plan.at)} · سورة ${at.ar}` })]),
+    el('div', { class: 'progress' }, [el('i', { style: `width:${plan.pct}%` })]),
+    el('div', { class: 'small', style: 'margin-top:8px', text: plan.overdue ? `رمضان دخل وفاضل ${fmtMin(plan.leftMin)} سماع. كمّل على مهلك.` : `فاضل ${fmtMin(plan.leftMin)} سماع على ${plan.daysLeft} يوم (لحد ${deadline}).` }),
+    el('div', { class: 'ws-today' }, [
+      el('div', { class: 'row between' }, [el('b', { text: `ورد النهاردة: ${fmtMin(plan.goalMin)}` }), el('span', { class: 'small', text: share >= 100 ? '✅ خلص' : `فاضل ${fmtMin(plan.todayLeftMin)}` })]),
+      el('div', { class: 'progress' }, [el('i', { style: `width:${share}%; background:#d97706` })]),
+      el('div', { class: 'muted small', style: 'margin-top:6px', text: `سمعت النهاردة ${fmtMin(plan.todayMin)}. الورد بيخلص عند سورة ${end.ar}${plan.goalEnd.f > 0.03 && plan.goalEnd.f < 0.97 ? ` (${Math.round(plan.goalEnd.f * 100)}% منها)` : ''}.` }),
+    ]),
+    el('div', { class: 'muted small', text: `الوقت محسوب بسرعة ×${Number(q.rate).toFixed(2)} مع القارئ المختار. لو فاتك يوم، الباقي بيتوزع على الأيام اللي بعده.` }),
+  ];
+}
+
+// ----- Quran: player -----
+let qAudio = null; const qp = { saveAt: 0, ready: false };
+function quranPause() { try { qAudio?.pause(); } catch {} }
+function quranEl() {
+  if (qAudio) return qAudio;
+  const a = qAudio = new Audio(); a.preload = 'metadata'; a.setAttribute('playsinline', ''); a.preservesPitch = true;
+  a.addEventListener('loadedmetadata', () => {
+    const w = wsState(); const q = w.quran;
+    if (isFinite(a.duration) && a.duration > 0) {
+      const ref = SURAHS[q.pos.s - 1].secs;
+      const r = a.duration / ref; // how much slower or faster this reciter is than the reference recording
+      if (ref > 120 && r > 0.5 && r < 2.5) { q.ratio = q.ratioOf === q.reciter ? q.ratio * 0.7 + r * 0.3 : r; q.ratioOf = q.reciter; }
+      const t = q.pos.seekF ? q.pos.f * a.duration : q.pos.t;
+      if (t > 1 && t < a.duration - 2) { try { a.currentTime = t; } catch {} }
+      if (q.pos.seekF) { delete q.pos.seekF; q.pos.t = t; }
+      wsSave(w);
+    }
+    a.playbackRate = q.rate; qp.ready = true; quranUI();
+  });
+  a.addEventListener('timeupdate', () => { if (Date.now() - qp.saveAt > 4000) quranSavePos(); quranUI(true); });
+  a.addEventListener('pause', () => { quranSavePos(); quranUI(); if (currentView === 'home') renderWorshipCard(); });
+  a.addEventListener('play', () => { quranUI(); if (currentView === 'home') renderWorshipCard(); });
+  a.addEventListener('ended', () => { const w = wsState(); const s = w.quran.pos.s; quranMark(w.quran, { s, f: 1, t: 0 }); wsSave(w); quranGo(s + 1, true); });
+  a.addEventListener('error', () => { if (a.dataset.url) toast('التلاوة مش بتحمّل. اتأكد من النت أو جرّب قارئ تاني.', 4000); quranUI(); });
+  return a;
+}
+function quranLoad(play) {
+  const q = wsState().quran; const a = quranEl(); const url = surahUrl(q.reciter, q.pos.s);
+  if (a.dataset.url !== url) { qp.ready = false; a.dataset.url = url; a.src = url; a.load(); }
+  a.playbackRate = q.rate;
+  if (play) {
+    try { speech.stopSpeaking(); } catch {}
+    quranSession();
+    a.play().catch(() => toast('اضغط ▶️ تاني عشان يبدأ الصوت'));
+  }
+}
+function quranSavePos() {
+  const a = qAudio; if (!a || !qp.ready || !isFinite(a.duration) || !a.duration) return;
+  const w = wsState(); const q = w.quran;
+  if (surahUrl(q.reciter, q.pos.s) !== a.dataset.url) return; // the position was changed somewhere else
+  qp.saveAt = Date.now();
+  quranMark(q, { s: q.pos.s, f: a.currentTime / a.duration, t: a.currentTime });
+  wsSave(w);
+  const box = $('#q-plan'); if (box && currentView === 'worship') box.replaceChildren(...wsPlanNodes(q, quranPlan(q)));
+}
+// move the player to the start of a surah (past the last one = the khatma is done)
+function quranGo(s, play) {
+  const w = wsState();
+  if (s > 114) { quranMark(w.quran, { s: 114, f: 1, t: 0 }); wsSave(w); toast('✅ ختمت القرآن. تقبّل الله', 5000); wsRefresh(); return; }
+  quranMark(w.quran, { s: Math.max(1, s), f: 0, t: 0 }); wsSave(w);
+  if (qAudio && qAudio.dataset.url === surahUrl(w.quran.reciter, w.quran.pos.s)) { try { qAudio.currentTime = 0; } catch {} } // same surah: back to its start
+  else qp.ready = false;
+  quranLoad(play); wsRefresh();
+}
+function quranSession() {
+  try {
+    if (!('mediaSession' in navigator)) return;
+    const q = wsState().quran; const s = SURAHS[q.pos.s - 1];
+    navigator.mediaSession.metadata = new MediaMetadata({ title: `سورة ${s.ar}`, artist: (RECITERS.find(r => r.id === q.reciter) || RECITERS[0]).name, album: 'القرآن الكريم' });
+    const on = (k, f) => { try { navigator.mediaSession.setActionHandler(k, f); } catch {} };
+    on('play', () => quranLoad(true)); on('pause', quranPause);
+    on('nexttrack', () => quranGo(wsState().quran.pos.s + 1, true)); on('previoustrack', () => quranGo(wsState().quran.pos.s - 1, true));
+    on('seekbackward', () => { if (qAudio) qAudio.currentTime = Math.max(0, qAudio.currentTime - 15); }); on('seekforward', () => { if (qAudio) qAudio.currentTime = Math.min((qAudio.duration || 0) - 1, qAudio.currentTime + 30); });
+  } catch {}
+}
+function quranUI(light = false) {
+  const a = qAudio; const play = $('#q-play'); if (!play || !a) return;
+  play.textContent = a.paused ? '▶️' : '⏸';
+  const dur = isFinite(a.duration) ? a.duration : 0;
+  $('#q-time').textContent = `${fmtTime(a.currentTime)} / ${fmtTime(dur)}`;
+  const seek = $('#q-seek'); if (seek && !seek.matches(':active')) seek.value = dur ? Math.round(a.currentTime / dur * 1000) : 0;
+  if (!light) $('#q-title').textContent = `${wsState().quran.pos.s}. سورة ${SURAHS[wsState().quran.pos.s - 1].ar}`;
+}
+function wsPlayerCard(q, plan) {
+  const cur = SURAHS[q.pos.s - 1]; const a = qAudio; const live = !!a && a.dataset.url === surahUrl(q.reciter, q.pos.s) && qp.ready;
+  const off = Math.abs(quranSecs(q.pos) - plan.done) > 300; // the player is somewhere else than the plan
+  const jump = (d) => { const x = quranEl(); if (!qp.ready) return; x.currentTime = Math.min(Math.max(0, x.currentTime + d), Math.max(0, (x.duration || 0) - 1)); quranUI(); };
+  const sel = (id, opts, value, onchange) => { const s = el('select', { class: 'input', id, onchange: (ev) => onchange(ev.target.value) }, opts.map(([v, t]) => el('option', { value: v, selected: String(v) === String(value) }, t))); return s; };
+  return el('div', { class: 'card q-player' }, [
+    el('div', { class: 'eyebrow', text: '🎧 المشغّل' }),
+    el('b', { id: 'q-title', class: 'ws-big', text: `${cur.n}. سورة ${cur.ar}` }),
+    el('input', { type: 'range', id: 'q-seek', min: 0, max: 1000, value: live && a.duration ? Math.round(a.currentTime / a.duration * 1000) : Math.round((q.pos.f || 0) * 1000), 'aria-label': 'موضع التلاوة', oninput: (ev) => { const x = quranEl(); if (qp.ready && x.duration) { x.currentTime = ev.target.value / 1000 * x.duration; quranUI(true); } } }),
+    el('div', { class: 'muted small', id: 'q-time', dir: 'ltr', text: live ? `${fmtTime(a.currentTime)} / ${fmtTime(a.duration)}` : `${fmtTime(q.pos.t)} / ${fmtTime(cur.secs * (q.ratio || 1))}` }),
+    el('div', { class: 'q-controls', dir: 'ltr' }, [
+      el('button', { class: 'btn icon', 'aria-label': 'السورة السابقة', onclick: () => quranGo(wsState().quran.pos.s - 1, !!qAudio && !qAudio.paused) }, '⏮'),
+      el('button', { class: 'btn icon', 'aria-label': 'ارجع 15 ثانية', onclick: () => jump(-15) }, '⏪'),
+      el('button', { class: 'btn primary q-play', id: 'q-play', 'aria-label': 'تشغيل أو إيقاف', onclick: () => { if (qAudio && !qAudio.paused) quranPause(); else quranLoad(true); } }, a && !a.paused ? '⏸' : '▶️'),
+      el('button', { class: 'btn icon', 'aria-label': 'قدّم 30 ثانية', onclick: () => jump(30) }, '⏩'),
+      el('button', { class: 'btn icon', 'aria-label': 'السورة التالية', onclick: () => quranGo(wsState().quran.pos.s + 1, !!qAudio && !qAudio.paused) }, '⏭'),
+    ]),
+    el('div', { class: 'chips', id: 'q-rates', style: 'flex-wrap:wrap;overflow:visible;margin:10px 0 0' }, [0.75, 1, 1.25, 1.5, 1.75, 2].map(r => el('button', { class: 'chip' + (Number(q.rate) === r ? ' active' : ''), onclick: () => { const w = wsState(); w.quran.rate = r; wsSave(w); if (qAudio) qAudio.playbackRate = r; wsRefresh(); } }, `×${r}`))),
+    off ? el('button', { class: 'btn', id: 'q-back', style: 'margin-top:10px', onclick: () => { const w = wsState(); const p = quranPos(w.quran.max); const playing = !!qAudio && !qAudio.paused; w.quran.pos = { s: p.s, f: p.f, t: 0, seekF: true }; wsSave(w); qp.ready = false; if (qAudio) qAudio.dataset.url = ''; quranLoad(playing); wsRefresh(); } }, `↩️ ارجع لموضع الختمة (سورة ${SURAHS[plan.at.s - 1].ar})`) : null,
+    el('div', { class: 'q-fields' }, [
+      el('label', { class: 'field' }, [el('span', { text: 'القارئ' }), sel('q-reciter', RECITERS.map(r => [r.id, r.name]), q.reciter, (v) => { const w = wsState(); const playing = !!qAudio && !qAudio.paused; if (qAudio && qp.ready && qAudio.duration) w.quran.pos.f = qAudio.currentTime / qAudio.duration; w.quran.reciter = v; w.quran.pos.seekF = true; wsSave(w); quranLoad(playing); wsRefresh(); })]),
+      el('label', { class: 'field' }, [el('span', { text: 'اسمع سورة تانية' }), sel('q-surah', SURAHS.map(s => [s.n, `${s.n}. ${s.ar}`]), q.pos.s, (v) => quranGo(Number(v), !!qAudio && !qAudio.paused))]),
+    ]),
+    el('div', { class: 'muted small', text: 'الخطة بتتقدم لما تكمّل السماع من موضع الختمة. لو سمعت سورة تانية برّه الترتيب، موضع الختمة بيفضل زي ما هو.' }),
+  ]);
+}
+function wsQuranTab() {
+  const w = wsState(); const q = w.quran; const plan = quranPlan(q); const k = (Number(q.ratio) || 1) / (Number(q.rate) || 1) / 60;
+  const wrap = el('div', { class: 'ws-wrap' });
+  wrap.append(el('div', { class: 'card', id: 'q-plan' }, wsPlanNodes(q, plan)));
+  wrap.append(wsPlayerCard(q, plan));
+  const pick = el('select', { class: 'input', id: 'q-mark' }, SURAHS.map(s => el('option', { value: s.n, selected: s.n === plan.at.s }, `${s.n}. ${s.ar}`)));
+  const mark = (mode) => { const x = wsState(); const n = Number(pick.value); if (mode === 'heard' && quranSecs({ s: n, f: 0 }) <= x.quran.max) { toast('السورة دي قبل موضع الختمة الحالي. استخدم «تعديل الموضع» لو عايز ترجع.', 4000); return; } quranPause(); quranMark(x.quran, { s: n, f: 0 }, new Date(), mode); wsSave(x); qp.ready = false; if (qAudio) qAudio.dataset.url = ''; toast(mode === 'heard' ? '✅ اتحسبت من سماع النهاردة' : '✅ الموضع اتعدّل'); wsRefresh(); };
+  wrap.append(el('div', { class: 'card' }, [
+    el('div', { class: 'eyebrow', text: '✍️ سمعت برّه التطبيق؟' }),
+    el('label', { class: 'field' }, [el('span', { text: 'أنا واصل لأول سورة' }), pick]),
+    el('div', { class: 'row gap wrap', style: 'margin-top:8px' }, [el('button', { class: 'btn primary', id: 'q-heard', onclick: () => mark('heard') }, 'سمعتها النهاردة'), el('button', { class: 'btn', id: 'q-set', onclick: () => mark('set') }, 'تعديل الموضع بس')]),
+    el('div', { class: 'muted small', style: 'margin-top:6px', text: '«سمعتها النهاردة» بتحسب اللي فات من ورد النهاردة. «تعديل الموضع بس» بتصحّح مكانك من غير ما تتحسب سماع، زي لو كنت بادئ الختمة قبل التطبيق.' }),
+  ]));
+  const days = [...Array(7)].map((_, i) => addDays(plan.today, i - 6));
+  wrap.append(el('div', { class: 'card' }, [
+    el('div', { class: 'eyebrow', text: '📊 سماع آخر 7 أيام (بالدقايق)' }),
+    el('div', { class: 'q-week' }, days.map(d => { const m = (q.log?.[d] || 0) * k; return el('div', { class: 'q-bar' }, [el('small', { text: m >= 1 ? String(Math.round(m)) : '' }), el('i', { style: `height:${Math.max(3, Math.min(100, Math.round(m / Math.max(1, plan.goalMin) * 100)))}%` + (m >= plan.goalMin * 0.98 ? ';background:var(--accent)' : '') }), el('span', { text: keyDate(d).toLocaleDateString('ar-EG', { weekday: 'short' }) })]); })),
+  ]));
+  wrap.append(el('div', { class: 'card' }, [
+    el('div', { class: 'eyebrow', text: '⚙️ الخطة' }),
+    el('label', { class: 'field' }, [el('span', { text: 'أول يوم رمضان (الخطة بتخلص اليوم اللي قبله)' }), el('input', { type: 'date', class: 'input', id: 'q-ramadan', value: plan.ramadan, onchange: (ev) => { if (!/^\d{4}-\d\d-\d\d$/.test(ev.target.value)) return; const x = wsState(); x.quran.ramadan = ev.target.value; x.quran.day = null; wsSave(x); wsRefresh(); } })]),
+    el('div', { class: 'muted small', style: 'margin-top:6px', text: 'التاريخ المحطوط حسب الحساب الفلكي (8 فبراير 2027)، وبداية رمضان الفعلية بتتحدد برؤية الهلال. عدّله لو اتغيّر.' }),
+    el('button', { class: 'btn danger-ghost', style: 'margin-top:8px', onclick: async () => { if (!await confirmDialog('ختمة جديدة', 'هنرجع لسورة الفاتحة ونحسب الخطة من النهاردة. سجل الأيام اللي فاتت هيفضل.')) return; const x = wsState(); quranPause(); quranMark(x.quran, { s: 1, f: 0 }, new Date(), 'set'); wsSave(x); qp.ready = false; if (qAudio) qAudio.dataset.url = ''; wsRefresh(); } }, '🔁 ابدأ الختمة من الأول'),
+  ]));
+  return wrap;
+}
+
+// ----- the spoken check-in before the adhkar -----
+function setCheckUI(on, period) {
+  $('#check-actions').hidden = !on; $('#drive-main-actions').hidden = on;
+  if (on) { $('#adhkar-actions').hidden = true; showDriveVisual(null); $('#check-skip').textContent = period ? '⏭ تخطّي للأذكار' : '⏭ تخطّي'; }
+  for (const id of ['#drive-coach', '#drive-you']) { $(id).classList.toggle('ar', on); $(id).dir = on ? 'rtl' : 'ltr'; }
+}
+function wsListen(ck) {
+  return new Promise((resolve) => {
+    let over = false;
+    const end = (t) => { if (over) return; over = true; clearTimeout(guard); ck.cancel = null; resolve(t || ''); };
+    const guard = setTimeout(() => { speech.stopListening(); end(''); }, 45000);
+    ck.cancel = () => { speech.stopListening(); end(''); };
+    setDriveState('🎙️ بسمعك… اتكلم', 'listening');
+    Promise.resolve(speech.startListening({ lang: 'ar', onPartial: (t) => { $('#drive-you').textContent = t; }, onFinal: (t) => end(t), onState: (st) => { if (st === 'idle') setTimeout(() => end(''), 400); }, onError: (msg) => { $('#drive-you').textContent = '⚠️ ' + msg; } })).catch(() => end(''));
+  });
+}
+// Asks about the prayers whose time has come and are not recorded (yesterday and today), then once a
+// day about Quran heard outside the app. Returns 'ok', 'skip' (nothing to ask / not possible) or 'stop'.
+async function worshipCheckin(period, manual = false) {
+  if (wsCheck || adhkar || session) return 'skip';
+  if (!manual && store.settings.worshipCheck === false) return 'skip';
+  const now = new Date(); const today = dayKey(now);
+  let w = wsState();
+  const pending = pendingPrayers(w.prayers, now, wsTimes(), 1);
+  const plan0 = quranPlan(w.quran, now);
+  const askQuran = !plan0.finished && (manual || !w.asked[`q-${today}`]);
+  if (!pending.length && !askQuran) { if (manual) toast('كل الصلوات اللي دخل وقتها متسجلة ✅'); return 'skip'; }
+  if (!providerReady() || !speech.canListenArabic()) {
+    if (manual) toast('التسجيل بالصوت محتاج مفتاح الموديل ومحرك كلام بيفهم عربي (الصوت السحابي أو متصفح بيدعمه).', 5000);
+    else if (pending.length) toast(`🕌 فاضل ${pending.length} صلاة مش متسجلة. سجّلها من «عبادتي».`, 4000);
+    return 'skip';
+  }
+  speech.unlockAudio(); quranPause();
+  const ck = wsCheck = { stop: false, skip: false, cancel: null };
+  showDrive(); setCheckUI(true, period); keepAwake(true);
+  $('#drive-title').textContent = '🕌 متابعة الصلاة والقرآن'; $('#drive-timer').textContent = '';
+  const canAr = speech.canSpeakArabic();
+  const sayIt = async (text) => {
+    $('#drive-coach').textContent = text; $('#drive-you').textContent = ''; setDriveState('🔊 اسمع…', 'speaking');
+    if (canAr) { try { await speech.speak(text, { lang: 'ar', rate: 1 }); } catch {} } else await wsSleep(Math.min(6000, 1200 + text.length * 45));
+  };
+  const system = worshipCheckPrompt({ pending, today, askQuran, at: SURAHS[plan0.at.s - 1] });
+  const talk = []; let say = checkinOpener({ pending, period, today, askQuran }); let question = say; let closing = ''; let silent = 0;
+  try {
+    for (let turn = 0; turn < 6 && !ck.stop && !ck.skip; turn++) {
+      await sayIt(say); if (ck.stop || ck.skip) break;
+      const heard = normSpace(await wsListen(ck)); if (ck.stop || ck.skip) break;
+      if (!heard) { if (++silent >= 2) break; say = `مسمعتكش. ${question}`; continue; }
+      silent = 0; $('#drive-you').textContent = heard; talk.push(`Coach: ${question}`, `User: ${heard}`);
+      setDriveState('💭 بسجّل…');
+      let r;
+      try { r = readCheckin(extractJSON(await ask({ system, messages: [{ role: 'user', content: `CONVERSATION SO FAR:\n${talk.join('\n')}\n\nReply with the JSON now.` }] })), pending); }
+      catch (e) { toast('⚠️ ' + errText(e), 4000); break; }
+      if (ck.stop) break;
+      w = wsState();
+      for (const x of r.prayers) setPrayer(w.prayers, x.date, x.key, { s: x.s, j: x.j, m: x.m });
+      if (askQuran && r.surah) quranMark(w.quran, r.finished ? (r.surah < 114 ? { s: r.surah + 1, f: 0 } : { s: 114, f: 1 }) : { s: r.surah, f: 0 }, new Date(), 'heard');
+      if (askQuran && r.quranAnswered) w.asked = { [`q-${today}`]: true };
+      wsSave(w);
+      if (r.done || !r.say) { closing = r.say || 'تمام، سجّلت.'; break; }
+      say = question = r.say;
+    }
+    if (!ck.stop && !ck.skip) {
+      const plan = quranPlan(wsState().quran);
+      const ward = plan.finished ? '' : plan.todayLeftMin < 1 ? 'وخلصت ورد القرآن النهاردة.' : `ورد القرآن النهاردة ${fmtMin(plan.goalMin)}، وموضعك سورة ${SURAHS[plan.at.s - 1].ar}.`;
+      await sayIt(`${closing || 'تمام.'} ${ward}${period ? ' نبدأ الأذكار.' : ''}`.replace(/\s+/g, ' ').trim());
+    }
+  } finally {
+    wsCheck = null;
+    try { speech.stopSpeaking(); await speech.stopListening(); } catch {}
+    speech.releaseMic(); // the adhkar should not play through the phone-call audio route
+    setCheckUI(false);
+    if (ck.stop || !period) { hideDrive(); keepAwake(false); }
+    wsRefresh();
+  }
+  return ck.stop ? 'stop' : 'ok';
+}
+// Adhkar buttons: the check-in first (when there is something to ask), then the adhkar.
+async function startAdhkar(period) {
+  if (adhkar || wsCheck) return;
+  speech.unlockAudio(); quranPause();
+  const au = (store.settings.adhkarAudio || {})[period];
+  if (au?.kind && au.kind !== 'sc') { // let iOS start the recording later without another tap
+    const a = adhkarAudioEl || (adhkarAudioEl = new Audio());
+    try { a.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA='; a.play().catch(() => {}); } catch {}
+  }
+  if (await worshipCheckin(period) === 'stop') return;
+  return playAdhkar(period);
 }
 
 function stopFeed() { feedSpeakToken++; speech.stopSpeaking(); stopShorts(); }
@@ -2843,10 +3180,10 @@ function drawWeather(box) {
   wrap.append(el('p', { class: 'muted small center', text: 'البيانات من Open-Meteo · بتتحدث كل نص ساعة' }));
 }
 const wxFact = (k, v) => el('div', {}, [el('small', { class: 'muted', text: k }), el('b', { dir: 'ltr', text: v })]);
-function wxPicker(inModal = false) {
+function wxPicker(inModal = false, onPick = null) {
   const q = el('input', { class: 'input grow', placeholder: 'اسم المدينة: القاهرة، الرياض، Dubai…' });
   const out = el('div', { class: 'news-results' });
-  const pick = (c) => { store.setExtra('newsWeather', { name: c.name, lat: Math.round(c.lat * 100) / 100, lon: Math.round(c.lon * 100) / 100 }); wx.key = ''; if (inModal) $('#modal').hidden = true; newsDraw(); };
+  const pick = (c) => { store.setExtra('newsWeather', { name: c.name, lat: Math.round(c.lat * 100) / 100, lon: Math.round(c.lon * 100) / 100 }); wx.key = ''; if (inModal) $('#modal').hidden = true; if (onPick) onPick(); else newsDraw(); };
   const find = async () => {
     const term = q.value.trim(); if (!term) return; out.textContent = '⏳';
     try { const found = await findCity(term); out.innerHTML = ''; if (!found.length) out.textContent = 'مفيش مدينة بالاسم ده.'; found.forEach(c => out.append(el('button', { class: 'btn', style: 'text-align:start', onclick: () => pick(c) }, `${c.name}${c.where ? ' — ' + c.where : ''}`))); }

@@ -136,6 +136,18 @@
         <button class="btn primary block big" id="btn-drive">🚗 ابدأ السواقة</button>
       </div>
 
+      <div class="card unit-card ws-card" id="ws-card">
+        <div class="eyebrow">🕌 عبادتي: الصلاة والقرآن</div>
+        <div class="ws-dots" id="ws-card-dots"></div>
+        <div class="muted small" id="ws-card-quran" style="margin-top:8px"></div>
+        <div class="progress" id="ws-card-progress"><i></i></div>
+        <div class="row gap wrap" style="margin-top:10px">
+          <button class="btn primary" id="btn-ws-prayer">🕌 سجّل الصلاة</button>
+          <button class="btn" id="btn-ws-play">▶️ كمّل السماع</button>
+          <button class="btn" id="btn-ws-quran">📖 الخطة</button>
+        </div>
+      </div>
+
       <div class="card adhkar-card">
         <div class="eyebrow">🤲 أذكار الصباح والمساء</div>
         <div class="muted small" id="adhkar-card-note"></div>
@@ -319,6 +331,18 @@
       </div>
       <div id="news-status" class="news-status muted small" hidden></div>
       <div id="news-list" class="news-list"></div>
+    </section>
+
+    <section id="view-worship" class="view" hidden>
+      <header class="topbar compact">
+        <button class="btn icon" data-nav="home" aria-label="رجوع">→</button>
+        <h1 class="grow" style="font-size:20px;margin:0">🕌 عبادتي</h1>
+      </header>
+      <div class="chips" id="ws-tabs">
+        <button class="chip" data-ws="prayer">🕌 الصلاة</button>
+        <button class="chip" data-ws="quran">📖 القرآن</button>
+      </div>
+      <div id="ws-body"></div>
     </section>
 
     <section id="view-sound" class="view" hidden>
@@ -630,6 +654,10 @@
         <button class="btn drive-btn" id="adhkar-pause">⏸ إيقاف</button>
         <button class="btn drive-btn" id="adhkar-next">⏭ التالي</button>
         <button class="btn drive-btn danger" id="adhkar-stop">⏹ إنهاء الأذكار</button>
+      </div>
+      <div class="drive-actions" id="check-actions" hidden>
+        <button class="btn drive-btn" id="check-skip">⏭ تخطّي</button>
+        <button class="btn drive-btn danger" id="check-stop">⏹ إنهاء</button>
       </div>
       <button class="btn drive-btn ok" id="drive-right" hidden>✅ قلتها صح</button>
       <div class="drive-actions" id="drive-main-actions">

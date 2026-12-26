@@ -1,0 +1,185 @@
+// Worship tracker: the five daily prayers (on time / congregation / mosque) and a Quran
+// listening plan that finishes before Ramadan. Pure data and logic; the screens are in app.js.
+import { SURAH_DATA } from './qurandata.js';
+
+const pad = (n) => String(n).padStart(2, '0');
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+
+// ---------- dates (local day keys: YYYY-MM-DD) ----------
+export function dayKey(d = new Date()) { const x = new Date(d); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`; }
+export function keyDate(key) { const [y, m, d] = String(key).split('-').map(Number); return new Date(y, m - 1, d, 12); }
+export function addDays(key, n) { const d = keyDate(key); d.setDate(d.getDate() + n); return dayKey(d); }
+export function daysBetween(a, b) { return Math.round((keyDate(b) - keyDate(a)) / 86400000); }
+export function dayNameAr(key, today = dayKey()) {
+  if (key === today) return 'النهاردة';
+  if (key === addDays(today, -1)) return 'امبارح';
+  return keyDate(key).toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+// ---------- prayers ----------
+export const PRAYERS = [
+  { key: 'fajr', ar: 'الفجر', api: 'Fajr' },
+  { key: 'dhuhr', ar: 'الظهر', api: 'Dhuhr' },
+  { key: 'asr', ar: 'العصر', api: 'Asr' },
+  { key: 'maghrib', ar: 'المغرب', api: 'Maghrib' },
+  { key: 'isha', ar: 'العشاء', api: 'Isha' },
+];
+export const PRAYER_STATUS = { ontime: '✅ في وقتها', late: '⏰ بعد وقتها', missed: '✖️ ما اتصلتش' };
+// used until the real times for the user's city are known
+export const FALLBACK_TIMES = { fajr: '05:00', dhuhr: '12:15', asr: '15:30', maghrib: '18:00', isha: '19:30' };
+const mins = (hhmm) => { const [h, m] = String(hhmm || '').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+export function prayerLabel(key, date) {
+  const p = PRAYERS.find(x => x.key === key);
+  return key === 'dhuhr' && date && keyDate(date).getDay() === 5 ? 'الجمعة' : (p ? p.ar : key);
+}
+// has this prayer's time come in?
+export function prayerDue(date, key, now = new Date(), times = FALLBACK_TIMES) {
+  const today = dayKey(now);
+  if (date !== today) return date < today;
+  return now.getHours() * 60 + now.getMinutes() >= mins(times?.[key] || FALLBACK_TIMES[key]);
+}
+// prayers whose time has come and that have no record yet, oldest first
+export function pendingPrayers(log, now = new Date(), times = FALLBACK_TIMES, back = 1) {
+  const today = dayKey(now); const out = [];
+  for (let i = back; i >= 0; i--) {
+    const date = addDays(today, -i);
+    for (const p of PRAYERS) if (prayerDue(date, p.key, now, times) && !log?.[date]?.[p.key]?.s) out.push({ date, key: p.key });
+  }
+  return out;
+}
+// patch: { s, j, m }. s: 'ontime' | 'late' | 'missed' | null (null removes the record)
+export function setPrayer(log, date, key, patch) {
+  const day = log[date] || (log[date] = {});
+  const e = { ...(day[key] || {}), ...patch };
+  if (!PRAYER_STATUS[e.s]) { delete day[key]; if (!Object.keys(day).length) delete log[date]; return null; }
+  if (e.s === 'missed') { e.j = false; e.m = false; }
+  else {
+    if (patch.m === true && patch.j === undefined) e.j = true; // in the mosque normally means in congregation
+    e.j = !!e.j; e.m = !!e.m;
+  }
+  day[key] = { s: e.s, j: e.j, m: e.m };
+  return day[key];
+}
+// the last `days` days: one column a day, plus totals over the prayers whose time has come
+export function prayerStats(log, now = new Date(), times = FALLBACK_TIMES, days = 7) {
+  const today = dayKey(now); const grid = [];
+  const t = { due: 0, logged: 0, prayed: 0, ontime: 0, jamaah: 0, mosque: 0 };
+  for (let i = days - 1; i >= 0; i--) {
+    const date = addDays(today, -i);
+    const cells = PRAYERS.map(p => {
+      const due = prayerDue(date, p.key, now, times); const e = log?.[date]?.[p.key] || null;
+      if (due || e) { t.due++; if (e) { t.logged++; if (e.s !== 'missed') t.prayed++; if (e.s === 'ontime') t.ontime++; if (e.j) t.jamaah++; if (e.m) t.mosque++; } }
+      return { key: p.key, due, e };
+    });
+    grid.push({ date, cells });
+  }
+  const pct = (n) => (t.due ? Math.round(n / t.due * 100) : 0);
+  return { grid, ...t, pctOntime: pct(t.ontime), pctJamaah: pct(t.jamaah), pctMosque: pct(t.mosque) };
+}
+export async function fetchPrayerTimes(lat, lon, date = dayKey()) {
+  const [y, m, d] = date.split('-');
+  const res = await fetch(`https://api.aladhan.com/v1/timings/${d}-${m}-${y}?latitude=${lat}&longitude=${lon}`);
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const data = (await res.json()).data;
+  const times = {};
+  for (const p of PRAYERS) { const v = String(data.timings[p.api] || '').slice(0, 5); if (!/^\d\d:\d\d$/.test(v)) throw new Error('bad times'); times[p.key] = v; }
+  return { times, method: data.meta?.method?.name || '' };
+}
+
+// ---------- Quran ----------
+export const SURAHS = SURAH_DATA.map(([ar, en, ayahs, secs, page], i) => ({ n: i + 1, ar, en, ayahs, secs, page }));
+const STARTS = []; { let acc = 0; for (const s of SURAHS) { STARTS.push(acc); acc += s.secs; } STARTS.push(acc); }
+export const QURAN_SECS = STARTS[114]; // length of the whole reference recitation
+export const RAMADAN_DEFAULT = '2027-02-08'; // 1 Ramadan 1448 by calculation; the real day follows the moon sighting
+const CDN = 'https://cdn.mp3quran.net/audio/';
+export const RECITERS = [
+  { id: 'afasy', name: 'مشاري العفاسي', base: CDN + 'mishary-alafasy/r1/' },
+  { id: 'husary', name: 'محمود خليل الحصري', base: CDN + 'mahmoud-husary/r1/' },
+  { id: 'minshawi', name: 'محمد صديق المنشاوي', base: CDN + 'muhammad-minshawi/r1/' },
+  { id: 'maher', name: 'ماهر المعيقلي', base: CDN + 'maher-muaiqly/r1/' },
+  { id: 'sudais', name: 'عبدالرحمن السديس', base: CDN + 'abdulrahman-sudais/r1/' },
+  { id: 'dosari', name: 'ياسر الدوسري', base: CDN + 'yasser-dosari/r1/' },
+  { id: 'basit', name: 'عبدالباسط عبدالصمد', base: CDN + 'abdulbasit-abdulsamad/r3/' },
+];
+export function surahUrl(reciterId, n) { const r = RECITERS.find(x => x.id === reciterId) || RECITERS[0]; return `${r.base}${String(n).padStart(3, '0')}.mp3`; }
+// A position is { s: surah 1..114, f: fraction of that surah 0..1 }. Its weight is seconds of the reference recitation.
+export function quranSecs(pos) { const s = clamp(Math.round(pos?.s) || 1, 1, 114); return STARTS[s - 1] + clamp(Number(pos?.f) || 0, 0, 1) * SURAHS[s - 1].secs; }
+export function quranPos(secs) {
+  const w = clamp(Number(secs) || 0, 0, QURAN_SECS);
+  if (w >= QURAN_SECS) return { s: 114, f: 1 };
+  let s = 1; while (s < 114 && STARTS[s] <= w) s++;
+  return { s, f: (w - STARTS[s - 1]) / SURAHS[s - 1].secs };
+}
+export function quranPage(pos) {
+  const s = clamp(Math.round(pos?.s) || 1, 1, 114); const start = SURAHS[s - 1].page; const next = s < 114 ? SURAHS[s].page : 605;
+  return clamp(Math.floor(start + (Number(pos?.f) || 0) * Math.max(1, next - start)), 1, 604);
+}
+export function quranJuz(pos) { const p = quranPage(pos); return p < 2 ? 1 : clamp(Math.floor((p - 2) / 20) + 1, 1, 30); }
+export function quranDefaults(q = {}) {
+  return { pos: { s: 1, f: 0, t: 0 }, max: 0, reciter: 'afasy', rate: 1, ramadan: RAMADAN_DEFAULT, ratio: 1, log: {}, day: null, doneAt: 0, ...q };
+}
+const dayGoal = (q, today) => { const ram = /^\d{4}-\d\d-\d\d$/.test(q.ramadan) ? q.ramadan : RAMADAN_DEFAULT; const daysLeft = Math.max(1, daysBetween(today, addDays(ram, -1)) + 1); return { ram, daysLeft, goal: Math.max(0, QURAN_SECS - (q.max || 0)) / daysLeft }; };
+// The plan: what is left, spread evenly over the days up to the day before Ramadan. The
+// day's share is fixed when the day starts, so it does not shrink while you listen.
+export function quranPlan(q, now = new Date()) {
+  const today = dayKey(now); const { ram, daysLeft, goal } = dayGoal(q, today);
+  const done = clamp(q.max || 0, 0, QURAN_SECS); const left = QURAN_SECS - done;
+  const day = q.day?.key === today ? q.day : { key: today, start: done, goal };
+  const k = (Number(q.ratio) || 1) / (Number(q.rate) || 1) / 60; // reference seconds → real minutes with this reciter and speed
+  const todayDone = Math.max(0, done - day.start);
+  return {
+    today, ramadan: ram, deadline: addDays(ram, -1), daysLeft, overdue: today > addDays(ram, -1), finished: left < 1,
+    done, left, pct: Math.round(done / QURAN_SECS * 1000) / 10, day, todayDone,
+    goalMin: day.goal * k, todayMin: todayDone * k, leftMin: left * k, totalMin: QURAN_SECS * k,
+    todayLeftMin: Math.max(0, day.goal - todayDone) * k, goalEnd: quranPos(Math.min(QURAN_SECS, day.start + day.goal)),
+    at: quranPos(done),
+  };
+}
+// Record where the listener is. Listening that runs on from the furthest point moves the plan
+// forward; jumping elsewhere (another surah, an old one) only moves the player.
+// mode 'heard': the listener reached this point outside the app today. mode 'set': fix the position without counting it.
+export function quranMark(q, pos, now = new Date(), mode = 'play') {
+  const today = dayKey(now); const before = clamp(q.max || 0, 0, QURAN_SECS);
+  if (q.day?.key !== today) q.day = { key: today, start: before, goal: dayGoal(q, today).goal };
+  const w = quranSecs(pos);
+  if (mode === 'play') q.pos = { s: clamp(Math.round(pos.s) || 1, 1, 114), f: clamp(Number(pos.f) || 0, 0, 1), t: Math.max(0, Number(pos.t) || 0) };
+  let gain = 0;
+  if (mode === 'play') { if (w > before && w - before <= 240) { q.max = w; gain = w - before; } }
+  else if (mode === 'heard') { if (w > before) { q.max = w; gain = w - before; } }
+  else { q.max = w; q.day = { key: today, start: w, goal: dayGoal(q, today).goal }; }
+  if (mode !== 'play') { const p = quranPos(q.max); q.pos = { s: p.s, f: p.f, t: 0, seekF: true }; }
+  if (gain > 0) { q.log = q.log || {}; q.log[today] = (q.log[today] || 0) + gain; }
+  if (q.max >= QURAN_SECS - 1) { if (!q.doneAt) q.doneAt = now.getTime(); } else q.doneAt = 0;
+  return gain;
+}
+
+// ---------- the spoken check-in before the adhkar ----------
+const pendingLabel = (p, today) => `${prayerLabel(p.key, p.date)} ${p.date === today ? 'النهاردة' : 'امبارح'}`;
+export function checkinOpener({ pending, period, today, askQuran }) {
+  const hello = period === 'e' ? 'مساء الخير.' : period === 'm' ? 'صباح الخير.' : 'أهلاً.';
+  if (!pending.length) return askQuran ? `${hello} سمعت قرآن برّه التطبيق من آخر مرة؟ لو آه، وصلت لحد سورة إيه؟` : '';
+  const names = pending.map(p => pendingLabel(p, today));
+  const list = names.length > 1 ? `${names.slice(0, -1).join('، ')} و${names[names.length - 1]}` : names[0];
+  return `${hello} نسجّل الصلاة الأول: ${list}. قولّي كل صلاة: في وقتها ولا بعد وقتها، جماعة ولا لوحدك، وفي المسجد ولا لأ.`;
+}
+export function worshipCheckPrompt({ pending, today, askQuran, at }) {
+  return `You run a very short spoken check-in in Egyptian Arabic with a Muslim user who keeps his own record of prayers and Quran listening. It happens by voice, right before his adhkar, often while he is driving. You are a warm, neutral record keeper: never preach, never judge, and never comment on a late or missed prayer. Every line you say is one short sentence, two at most.
+
+PRAYERS STILL TO RECORD:
+${pending.length ? pending.map(p => `- ${p.date} ${p.key} = ${pendingLabel(p, today)}`).join('\n') : '(none)'}
+For each one you need "status": "ontime" (prayed inside its time), "late" (prayed after its time ended) or "missed" (not prayed). When it was prayed you also need "jamaah" (true = in congregation, false = alone) and "mosque" (true = in the mosque, false = anywhere else).
+HOW TO READ HIS ANSWERS: "في المسجد" alone means mosque true and jamaah true. "في البيت", "في الشغل" or "لوحدي" means mosque false, and jamaah false unless he says he prayed with others. A general answer ("كلهم في المسجد في وقتهم", "كله تمام في وقته") covers every prayer it can apply to. If he says he has not prayed one YET and will pray it, leave that prayer out completely. The text comes from speech recognition and may misspell words: use common sense.
+QURAN: ${askQuran ? `when the prayers are clear, ask ONCE whether he listened to Quran outside the app since last time and which surah he reached. In the plan he is now at surah ${at.n} (${at.ar}). If he names a surah, put its number (1-114) in "quranSurah", and set "quranFinished" to true if he finished that surah, false if he is at its start or inside it. Set "quranAnswered" to true as soon as he has answered this question, whatever the answer.` : 'do not ask about Quran; keep "quranSurah" null.'}
+
+You receive the whole conversation so far. Reply ONLY with JSON:
+{"prayers": [{"date": "YYYY-MM-DD", "prayer": "fajr|dhuhr|asr|maghrib|isha", "status": "ontime|late|missed", "jamaah": true, "mosque": true}], "quranSurah": null, "quranFinished": false, "quranAnswered": false, "say": "...", "done": false}
+"prayers" holds EVERYTHING understood so far in the whole conversation, only for prayers in the list above, and only when the status is clear. "say" is your next line in Egyptian Arabic: ask only for what is still missing, one question at a time, naming the prayer. Never ask the same thing more than twice: if it is still unclear, leave it out and move on. When nothing is left to ask, set "done" to true and make "say" a short closing such as "تمام، سجّلت."`;
+}
+// keep only well-formed records for prayers that were actually asked about
+export function readCheckin(data, pending) {
+  const ok = new Set(pending.map(p => `${p.date}|${p.key}`)); const seen = new Set();
+  const prayers = (Array.isArray(data?.prayers) ? data.prayers : []).map(x => ({ date: String(x?.date || ''), key: String(x?.prayer || '').toLowerCase(), s: String(x?.status || '').toLowerCase(), j: x?.jamaah === true, m: x?.mosque === true }))
+    .filter(x => ok.has(`${x.date}|${x.key}`) && PRAYER_STATUS[x.s] && !seen.has(`${x.date}|${x.key}`) && seen.add(`${x.date}|${x.key}`));
+  const n = Math.round(Number(data?.quranSurah));
+  return { prayers, surah: n >= 1 && n <= 114 ? n : null, finished: data?.quranFinished === true, quranAnswered: data?.quranAnswered === true || (n >= 1 && n <= 114), say: String(data?.say || '').replace(/\s+/g, ' ').trim().slice(0, 300), done: data?.done === true };
+}
