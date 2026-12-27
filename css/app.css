@@ -593,3 +593,28 @@ div.news-tail { padding: 8px 0; }
 #check-actions { grid-template-columns: 1fr 1fr; }
 #check-actions .drive-btn { font-size: 18px; padding: 22px 6px; }
 #check-stop, #check-next[hidden] + #check-skip { grid-column: 1 / -1; }
+
+/* the daily follow-up table */
+.lg-sum { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+.lg-sum .stat b { font-size: 20px; margin: 2px 0; }
+.lg-table { margin-top: 8px; }
+.lg-row { display: grid; grid-template-columns: minmax(74px, 1.35fr) 92px 1fr 54px 1fr; gap: 6px; align-items: center; width: 100%; padding: 10px 4px; border: none; border-bottom: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: center; cursor: pointer; }
+.lg-row.lg-head { cursor: default; font-size: 12px; color: var(--muted); padding: 4px; }
+.lg-row > :first-child { text-align: start; }
+.lg-row.open { background: var(--bg); border-bottom-color: transparent; border-radius: 12px 12px 0 0; }
+.lg-day b { display: block; font-size: 14px; }
+.lg-day small { color: var(--muted); font-size: 11px; }
+.lg-prayers, .lg-adhkar { display: inline-flex; gap: 3px; justify-content: center; }
+.lg-p { width: 14px; height: 14px; border-radius: 4px; background: var(--line); }
+.lg-p.ontime, .lg-a.done { background: var(--accent); color: #fff; }
+.lg-p.late, .lg-a.part { background: var(--warn); color: #1f2937; }
+.lg-p.missed { background: var(--danger); }
+.lg-p.none, .lg-a.none { background: transparent; border: 1.5px dashed var(--muted); }
+.lg-p.future { opacity: .35; }
+.lg-a { width: 22px; height: 22px; border-radius: 6px; font-style: normal; font-size: 11px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+.lg-num { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.lg-num.ok { color: var(--accent); font-weight: 700; }
+.lg-detail { background: var(--bg); border-radius: 0 0 12px 12px; padding: 4px 10px 12px; margin-bottom: 6px; display: grid; gap: 10px; text-align: start; }
+.lg-line { display: flex; gap: 8px; align-items: flex-start; }
+.lg-line .small { line-height: 1.7; }
+.lg-ico { font-size: 18px; line-height: 1.5; }

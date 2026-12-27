@@ -1,7 +1,7 @@
 import { SCENARIOS, LEVELS, CATEGORIES, CEFR, scenarioForToday, freeScenario, coachSystemPrompt, summarySystemPrompt, hintSystemPrompt, classifySystemPrompt, patternsSystemPrompt, exerciseSystemPrompt, listeningScenario, listeningSystemPrompt, vocabScenario, vocabQuizSystemPrompt, shadowScenario, shadowSentencesPrompt, explainWordPrompt, placementSystemPrompt, assessmentSystemPrompt, assessmentReportPrompt, aipmSystemPrompt, capsulesPrompt, visualRules, drillItemsPrompt, drillJudgePrompt } from './prompts.js';
 import { renderVisual, makePhotoFinder } from './visuals.js';
 import { NEWS_DEFAULT_TOPICS, NEWS_DEFAULT_TOPICS_AR, NEWS_DEFAULT_FEEDS_AR, NEWS_FEED_SUGGESTIONS_AR, NEWS_DEFAULT_ACCOUNTS, NEWS_SOURCES, parseTopics, parseFeeds, loadNews, dedupe, rankNews, timeAgo, bskyFindAccounts, isArabic, newsWords, NEWS_SECTIONS, NEWS_TIERS, findCity, getWeather, weatherInfo } from './news.js';
-import { PRAYERS, PRAYER_STATUS, FALLBACK_TIMES, SURAHS, RECITERS, dayKey, keyDate, addDays, dayNameAr, prayerLabel, prayerDue, pendingPrayers, setPrayer, prayerStats, fetchPrayerTimes, surahUrl, quranSecs, quranPos, quranJuz, quranDefaults, quranPlan, quranMark, prayerQuestion, prayerAck, prayerTurnPrompt, quranTurnPrompt, QURAN_QUESTION, readCheckin } from './worship.js';
+import { PRAYERS, PRAYER_STATUS, FALLBACK_TIMES, SURAHS, RECITERS, dayKey, keyDate, addDays, dayNameAr, prayerLabel, prayerDue, pendingPrayers, setPrayer, prayerStats, fetchPrayerTimes, surahUrl, quranSecs, quranPos, quranJuz, quranDefaults, quranPlan, quranMark, prayerQuestion, prayerAck, prayerTurnPrompt, quranTurnPrompt, QURAN_QUESTION, readCheckin, logEnglishTurn, logEnglishPatch, logEnglishItem, logWords, logAdhkar, trimLog, dayRow, logSummary } from './worship.js';
 import { SOUND_ITEMS, SOUND_GROUPS, SOUND_TRAPS, soundSentence, judgeSound, soundVerdict } from './sounds.js';
 import { SB_UNITS, SB_STAGES, SB_PASS, sbUnitById, nextSbUnit, sbScenario } from './sentences.js';
 import { PATH, ALL_UNITS, JOB_DEFAULT, unitById, firstUnitOfLevel, nextUnit, PLACEMENT_QUIZ, placementLevel } from './curriculum.js';
@@ -14,7 +14,7 @@ import { store, uid } from './store.js';
 import { schedule, dueCards } from './srs.js';
 import * as speech from './speech.js';
 
-const VERSION = '2.15.1';
+const VERSION = '2.16.0';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -753,14 +753,14 @@ function setStatus(text, isErr = false) {
 
 async function sendToCoach(text, { hidden = false } = {}) {
   if (!session || busy) return;
-  if (session.mode === 'drill') { if (!hidden && session.drill) { store.touchStreak(); await drillTurn(text); } return; }
+  if (session.mode === 'drill') { if (!hidden && session.drill) { store.touchStreak(); dlogTurn(session); await drillTurn(text); } return; }
   busy = true;
   let resumeCall = false, finishAfterReply = false;
   const userMsg = { id: uid(), role: 'user', text, hidden };
   session.messages.push(userMsg);
   store.updateSession(session.id, { messages: session.messages });
   renderMessage(userMsg);
-  if (!hidden) store.touchStreak();
+  if (!hidden) { store.touchStreak(); dlogTurn(session); }
   const typing = el('div', { class: 'msg ai' }, [el('div', { class: 'bubble typing' }, [el('i'), el('i'), el('i')])]);
   $('#messages').append(typing); scrollBottom();
   $('#btn-send').disabled = true;
@@ -891,6 +891,7 @@ async function endSession(sess = session, { silent = false } = {}) {
       sess.report = extractJSON(raw) || { score: null, summary: raw.trim(), strengths: [], mistakes: [], tips: [], phrases: [] };
     }
     store.updateSession(sess.id, { report: sess.report, assessment: sess.assessment, placement: sess.placement });
+    dlogScore(sess);
     if (sess.unitId && !sess.assessment && userTurns.length >= 3) { store.markScenarioDone(sess.unitId, sess.scenarioId); maybeAdvanceUnit(sess.unitId); }
   } catch (e) {
     toast('التقرير متعملش: ' + errText(e), 4000);
@@ -1100,10 +1101,10 @@ async function playAdhkar(period) {
   $('#drive-timer').textContent = '';
   const canAr = speech.canSpeakArabic();
   if (!canAr) toast('الجهاز ده مفيش فيه صوت عربي: هتظهر الأذكار على الشاشة بس. فعّل المحرك السحابي من الإعدادات عشان تتقري بالصوت.', 6000);
-  let finished = false;
+  let finished = false; let reached = 0;
   try {
     for (let i = 0; i < items.length && !adhkar.stop; i++) {
-      const it = items[i];
+      const it = items[i]; reached = i + 1;
       const { n, groups } = adhkarChunks(it, store.settings.adhkarFull);
       adhkar.skip = false;
       let doneReps = 0;
@@ -1126,6 +1127,7 @@ async function playAdhkar(period) {
     adhkar = null;
     setAdhkarUI(false);
     hideDrive(); keepAwake(false);
+    dlogAdhkar(period, finished, finished ? '' : `${reached}/${items.length}`); wsRefresh();
     if (finished) toast('✅ تمت الأذكار، تقبّل الله');
   }
   return true;
@@ -1155,6 +1157,7 @@ async function playAdhkarAudio(period, au) {
     $('#adhkar-back').hidden = true; $('#adhkar-next').textContent = '⏭ التالي'; $('#adhkar-slower').disabled = $('#adhkar-faster').disabled = false;
     $('#drive-coach').classList.remove('audio-time');
     hideDrive(); keepAwake(false);
+    dlogAdhkar(period, finished); wsRefresh();
     if (finished) toast('✅ تمت الأذكار، تقبّل الله');
   }
   return true;
@@ -1747,7 +1750,7 @@ async function drillFinish(prefix = '') {
   const recap = sess.report.mistakes.slice(0, 3).map(m => `Remember: ${m.corrected}`).join(' ');
   const text = `${prefix} You got ${r.right} out of ${r.answered} right on the first try. ${r.passed ? (next ? `This pattern is done. Next: ${next.title}.` : 'You have finished the whole course. Well done!') : `We will practise this pattern again${goOn ? ' now' : ' next time'}.`} ${recap}`.replace(/\s+/g, ' ').trim();
   sess.report.spoken = true;
-  store.updateSession(sess.id, { report: sess.report, drill: sess.drill });
+  store.updateSession(sess.id, { report: sess.report, drill: sess.drill }); dlogScore(sess);
   const msg = { id: uid(), role: 'assistant', text }; sess.messages.push(msg); renderMessage(msg); scrollBottom();
   store.updateSession(sess.id, { messages: sess.messages });
   lastCoachText = text; $('#drive-coach').textContent = text; showDriveVisual(null);
@@ -1830,7 +1833,7 @@ async function shadowFinish() {
   const sess = session; if (!sess) return;
   const sh = sess.shadow;
   sess.report = { score: Math.round(sh.perfect / sh.sentences.length * 10), summary: `كرّرت ${sh.sentences.length} جملة، ${sh.perfect} منهم مظبوطة من أول مرة.`, strengths: [], mistakes: sess.messages.filter(m => m.correction?.hasError).slice(0, 5).map(m => ({ original: m.correction.original, corrected: m.correction.corrected, note: m.correction.explanation })), tips: sh.perfect < sh.sentences.length ? ['ركّز على الكلمات اللي اختلفت واعمل التمرين تاني بكرة.'] : ['ممتاز! جرّب مستوى أصعب.'], phrases: sh.sentences.slice(0, 3) };
-  store.updateSession(sess.id, { report: sess.report });
+  store.updateSession(sess.id, { report: sess.report }); dlogScore(sess);
   busy = true;
   try { await speech.speak(`Well done. ${sh.perfect} out of ${sh.sentences.length} were perfect on the first try.`, { rate: store.settings.ttsRate }); } catch {}
   busy = false;
@@ -1934,6 +1937,7 @@ function renderReviewCard() {
   for (const [label, g] of grades) {
     row.append(el('button', { class: 'btn' + (g === 2 ? ' primary' : ''), onclick: () => {
       const updated = schedule(card, g); store.updateVocab(card.id, updated);
+      { const log = dlog(); logWords(log, dayKey()); dlogSave(log); }
       reviewQueue.shift(); if (g === 0) reviewQueue.push(updated); reviewFlipped = false;
       renderReviewCard(); updateDueBadge();
     } }, label));
@@ -2465,6 +2469,7 @@ function sndGo(step) {
     speech.releaseMic();
     const v = soundVerdict(snd.results);
     if (v.done) store.setExtra('soundCheck', { at: Date.now(), done: v.done, right: v.right, kind: v.kind, weak: v.weak });
+    if (v.done) { const log = dlog(); logEnglishItem(log, { id: 'snd-' + Date.now(), at: Date.now(), title: 'فحص نطق S و T', emoji: '🔬', kind: 'نطق', note: `${v.right}/${v.done} كلمة` }); dlogSave(log); }
   }
   renderSound(); window.scrollTo(0, 0);
 }
@@ -2595,11 +2600,16 @@ function renderWorshipCard() {
   $('#btn-ws-play').onclick = () => { if (qAudio && !qAudio.paused) quranPause(); else quranLoad(true); };
   $('#btn-ws-prayer').onclick = () => { wsTab = 'prayer'; wsDate = null; showView('worship'); };
   $('#btn-ws-quran').onclick = () => { wsTab = 'quran'; showView('worship'); };
+  $('#btn-ws-log').onclick = () => { wsTab = 'log'; wsOpen = today; showView('worship'); };
+  dlogBackfill();
+  const row = dayRow({ date: today, log: dlog(), prayers: w.prayers, quran: w.quran, now, times });
+  const mark = (a) => (a?.done ? '✅' : a ? '◐' : '—');
+  $('#ws-card-day').textContent = `🤲 أذكار الصباح ${mark(row.adhkar.m)} · المساء ${mark(row.adhkar.e)} · 🗣️ إنجليزي ${lgMin(row.enMin, row.en.length > 0)}`;
 }
 function renderWorship() {
   $$('#ws-tabs .chip').forEach(c => { c.classList.toggle('active', c.dataset.ws === wsTab); c.onclick = () => { wsTab = c.dataset.ws; renderWorship(); window.scrollTo(0, 0); }; });
   const box = $('#ws-body'); box.innerHTML = '';
-  box.append(wsTab === 'quran' ? wsQuranTab() : wsPrayerTab());
+  box.append(wsTab === 'quran' ? wsQuranTab() : wsTab === 'log' ? wsLogTab() : wsPrayerTab());
 }
 
 // ----- prayers -----
@@ -2642,6 +2652,91 @@ function wsPrayerTab() {
     el('button', { class: 'btn', id: 'ws-check-now', style: 'margin-top:10px', onclick: () => worshipCheckin(null, true) }, '🎙️ سجّل بالصوت دلوقتي'),
   ]));
   return wrap;
+}
+
+// ----- the day log and its table: prayers, Quran, adhkar and English, day by day -----
+let wsRange = 7, wsOpen = null;
+function dlog() { return store.getExtra('dayLog') || {}; }
+function dlogSave(log) { store.setExtra('dayLog', trimLog(log)); }
+const enKind = (s) => (s.mode === 'drill' ? 'بناء الجملة' : s.mode === 'vocab' ? 'مراجعة كلمات' : s.mode === 'shadow' ? 'كرّر ورايا' : s.mode === 'placement' ? 'تحديد المستوى' : (s.mode === 'assess' || s.assessment) ? 'تقييم' : s.track === 'aipm' ? 'AI PM' : s.kind === 'news' ? 'خبر' : s.scenarioId === 'listening' || s.mode === 'listening' ? 'استماع' : 'محادثة');
+const enHead = (s) => ({ id: s.id, at: s.startedAt, title: s.scenario?.ar || s.title || 'محادثة', emoji: s.emoji || '💬', kind: enKind(s) });
+function dlogTurn(sess) { try { if (!sess) return; const log = dlog(); logEnglishTurn(log, enHead(sess)); dlogSave(log); } catch {} }
+function dlogScore(sess) { try { const sc = sess?.report?.score; if (sc == null || !isFinite(Number(sc))) return; const log = dlog(); if (logEnglishPatch(log, enHead(sess), { score: Number(sc) })) dlogSave(log); } catch {} }
+function dlogAdhkar(period, done, part = '') { try { const log = dlog(); logAdhkar(log, dayKey(), period, { at: Date.now(), done, part }); dlogSave(log); } catch {} }
+// sessions finished before the log existed
+function dlogBackfill() {
+  if (store.getExtra('dayLogInit')) return;
+  const log = dlog();
+  for (const s of store.sessions) {
+    const turns = (s.messages || []).filter(m => m.role === 'user' && !m.hidden).length;
+    if (!s.endedAt || !turns) continue;
+    logEnglishItem(log, { ...enHead(s), ms: Math.min(Math.max(0, s.endedAt - s.startedAt), 45 * 60000), turns, ...(s.report?.score != null && isFinite(Number(s.report.score)) ? { score: Number(s.report.score) } : {}) });
+  }
+  dlogSave(log); store.setExtra('dayLogInit', true);
+}
+const lgMin = (m, has) => (m >= 0.5 ? `${Math.round(m)} د` : has ? '‹1 د' : '—');
+const lgClock = (at) => new Date(at).toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit' });
+const lgAdhkarCls = (a) => (a?.done ? 'done' : a ? 'part' : 'none');
+function wsLogTab() {
+  dlogBackfill();
+  const w = wsState(); const log = dlog(); const now = new Date(); const today = dayKey(now); const times = wsTimes();
+  const rows = [...Array(wsRange)].map((_, i) => dayRow({ date: addDays(today, -i), log, prayers: w.prayers, quran: w.quran, now, times }));
+  while (rows.length > 7 && !rows[rows.length - 1].any) rows.pop(); // no empty tail before the first recorded day
+  const used = rows.slice(); while (used.length > 1 && !used[used.length - 1].any) used.pop(); // the summary starts at the first recorded day
+  const sum = logSummary(used);
+  const wrap = el('div', { class: 'ws-wrap' });
+  wrap.append(el('div', { class: 'chips', id: 'lg-range', style: 'margin-bottom:12px' }, [[7, 'آخر 7 أيام'], [30, 'آخر 30 يوم'], [90, 'آخر 90 يوم']].map(([n, t]) => el('button', { class: 'chip' + (wsRange === n ? ' active' : ''), onclick: () => { wsRange = n; renderWorship(); } }, t))));
+  const stat = (icon, big, small) => el('div', { class: 'stat' }, [el('span', { text: icon }), el('b', { text: big }), el('span', { text: small })]);
+  wrap.append(el('div', { class: 'card' }, [
+    el('div', { class: 'eyebrow', text: `📊 ملخص ${used.length === 1 ? 'النهاردة' : used.length === 2 ? 'آخر يومين' : `آخر ${used.length} ${used.length > 10 ? 'يوم' : 'أيام'}`}` }),
+    el('div', { class: 'lg-sum', id: 'lg-sum' }, [
+      stat('🕌 الصلاة', `${sum.logged}/${sum.due}`, `${sum.pctOntime}% في وقتها · ${sum.jamaah} جماعة · ${sum.mosque} مسجد`),
+      stat('📖 القرآن', fmtMin(sum.quranMin), `${sum.quranDays} يوم سماع`),
+      stat('🤲 الأذكار', `${sum.adhkar}/${sum.adhkarOf}`, 'صباح ومساء'),
+      stat('🗣️ الإنجليزي', fmtMin(sum.enMin), `${sum.enDays} يوم مذاكرة${sum.words ? ` · ${sum.words} كلمة` : ''}`),
+    ]),
+  ]));
+  const table = el('div', { class: 'lg-table', id: 'lg-table' });
+  table.append(el('div', { class: 'lg-row lg-head' }, ['اليوم', 'الصلاة', 'قرآن', 'أذكار', 'إنجليزي'].map(t => el('span', { text: t }))));
+  for (const r of rows) {
+    const d = keyDate(r.date);
+    table.append(el('button', { class: 'lg-row' + (wsOpen === r.date ? ' open' : ''), 'data-day': r.date, 'aria-expanded': wsOpen === r.date ? 'true' : 'false', onclick: () => { wsOpen = wsOpen === r.date ? null : r.date; wsRefresh(); } }, [
+      el('span', { class: 'lg-day' }, [el('b', { text: r.date === today ? 'النهاردة' : d.toLocaleDateString('ar-EG', { weekday: 'long' }) }), el('small', { dir: 'ltr', text: `${d.getDate()}/${d.getMonth() + 1}` })]),
+      el('span', { class: 'lg-prayers' }, r.cells.map(c => el('i', { class: 'lg-p ' + (c.e ? c.e.s : c.due ? 'none' : 'future') }))),
+      el('span', { class: 'lg-num' + (r.quranOk ? ' ok' : ''), text: lgMin(r.quranMin, false) }),
+      el('span', { class: 'lg-adhkar' }, [el('i', { class: 'lg-a ' + lgAdhkarCls(r.adhkar.m), text: 'ص' }), el('i', { class: 'lg-a ' + lgAdhkarCls(r.adhkar.e), text: 'م' })]),
+      el('span', { class: 'lg-num' + (r.en.length ? ' ok' : ''), text: lgMin(r.enMin, r.en.length > 0) }),
+    ]));
+    if (wsOpen === r.date) table.append(wsLogDetail(r, today));
+  }
+  wrap.append(el('div', { class: 'card' }, [
+    el('div', { class: 'eyebrow', text: '📋 جدول المتابعة' }), table,
+    el('div', { class: 'ws-legend small muted' }, [el('i', { class: 'ws-cell ontime' }), 'في وقتها / تم', el('i', { class: 'ws-cell late' }), 'بعد وقتها / ما كملش', el('i', { class: 'ws-cell missed' }), 'ما اتصلتش', el('i', { class: 'ws-cell none' }), 'مش متسجل']),
+    el('div', { class: 'muted small', style: 'margin-top:8px', text: 'دوس على أي يوم عشان تشوف تفاصيله. المربعات الخمسة هي الصلوات من الفجر للعشاء، و«ص» و«م» أذكار الصباح والمساء.' }),
+  ]));
+  wrap.append(el('div', { class: 'muted small ws-note', text: 'كل حاجة بتتسجل لوحدها: الصلاة من صفحتها أو بالصوت، القرآن من المشغّل، الأذكار لما تشغّلها، والإنجليزي مع كل جلسة. وقت الإنجليزي هو وقت الكلام الفعلي في الجلسة.' }));
+  return wrap;
+}
+function wsLogDetail(r, today) {
+  const box = el('div', { class: 'lg-detail', 'data-detail': r.date });
+  const line = (icon, nodes) => el('div', { class: 'lg-line' }, [el('span', { class: 'lg-ico', text: icon }), el('div', { class: 'grow' }, nodes)]);
+  // prayers
+  const pr = r.cells.filter(c => c.e || c.due).map(c => el('div', { class: 'small' }, [el('b', { text: prayerLabel(c.key, r.date) + ': ' }), c.e ? `${PRAYER_STATUS[c.e.s]}${c.e.s === 'missed' ? '' : c.e.m ? (c.e.j ? ' · 👥 جماعة · 🕌 المسجد' : ' · 🕌 المسجد') : c.e.j ? ' · 👥 جماعة' : ' · لوحدك'}` : 'مش متسجلة']));
+  box.append(line('🕌', [...(pr.length ? pr : [el('div', { class: 'small muted', text: 'لسه ما دخلش وقت أي صلاة.' })]), el('button', { class: 'btn small', style: 'margin-top:6px', onclick: () => { wsTab = 'prayer'; wsDate = r.date; renderWorship(); window.scrollTo(0, 0); } }, '✏️ سجّل أو عدّل')]));
+  // Quran
+  box.append(line('📖', [el('div', { class: 'small', text: r.quranMin >= 0.5 ? `سمعت ${fmtMin(r.quranMin)}${r.quranGoalMin != null ? ` من ورد ${fmtMin(r.quranGoalMin)}${r.quranOk ? ' ✅' : ''}` : ''}.` : `مفيش سماع متسجل${r.quranGoalMin != null ? ` (الورد ${fmtMin(r.quranGoalMin)})` : ''}.` })]));
+  // adhkar: recorded when played in the app, or marked by hand
+  const toggle = (p, label) => { const a = r.adhkar[p]; return el('button', { class: 'chip s-j' + (a?.done ? ' active' : ''), 'data-adhkar': p, onclick: () => { const log = dlog(); logAdhkar(log, r.date, p, a?.done ? null : { at: Date.now(), done: true, manual: true }); dlogSave(log); wsRefresh(); } }, label); };
+  const said = (a) => (!a ? 'ما اتسجلتش' : a.done ? (a.manual ? '✅ سجّلتها بإيدك' : `✅ ${lgClock(a.at)}`) : `ما كملتش${a.part ? ` (وقفت عند ${a.part})` : ''}`);
+  box.append(line('🤲', [
+    el('div', { class: 'small', text: `الصباح: ${said(r.adhkar.m)} · المساء: ${said(r.adhkar.e)}` }),
+    el('div', { class: 'ws-chips', style: 'margin-top:6px' }, [toggle('m', '☀️ قلت أذكار الصباح'), toggle('e', '🌙 قلت أذكار المساء')]),
+  ]));
+  // English
+  const en = r.en.map(x => el('div', { class: 'small' }, [el('span', { text: `${x.emoji || '💬'} ` }), el('b', { dir: 'auto', text: x.title }), ` · ${x.kind}${x.ms >= 30000 ? ` · ${lgMin(x.ms / 60000, true)}` : ''}${x.note ? ` · ${x.note}` : ''}${x.score != null ? ` · ${x.score}/10` : ''}`]));
+  if (r.words) en.push(el('div', { class: 'small', text: `🧠 راجعت ${r.words} كلمة بالكروت` }));
+  box.append(line('🗣️', en.length ? en : [el('div', { class: 'small muted', text: 'مفيش مذاكرة إنجليزي متسجلة.' })]));
+  return box;
 }
 
 // ----- Quran: plan -----

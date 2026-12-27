@@ -150,6 +150,7 @@ export function quranMark(q, pos, now = new Date(), mode = 'play') {
   if (mode !== 'play') { const p = quranPos(q.max); q.pos = { s: p.s, f: p.f, t: 0, seekF: true }; }
   if (gain > 0) { q.log = q.log || {}; q.log[today] = (q.log[today] || 0) + gain; }
   if (q.max >= QURAN_SECS - 1) { if (!q.doneAt) q.doneAt = now.getTime(); } else q.doneAt = 0;
+  q.goals = q.goals || {}; q.goals[today] = q.day.goal; // the day's share, kept for the daily table
   return gain;
 }
 
@@ -203,4 +204,63 @@ export function readCheckin(data, pending) {
     .filter(x => ok.has(`${x.date}|${x.key}`) && PRAYER_STATUS[x.s] && !seen.has(`${x.date}|${x.key}`) && seen.add(`${x.date}|${x.key}`));
   const n = Math.round(Number(data?.quranSurah));
   return { prayers, surah: n >= 1 && n <= 114 ? n : null, finished: data?.quranFinished === true, quranAnswered: data?.quranAnswered === true || (n >= 1 && n <= 114), say: String(data?.say || '').replace(/\s+/g, ' ').trim().slice(0, 300), done: data?.done === true, skip: data?.skip === true, move: data?.move === true };
+}
+
+// ---------- the day log: what was done each day besides prayers and Quran (English study, adhkar) ----------
+// log[date] = { en: [{id, at, title, emoji, kind, ms, last, turns, score, note}], adhkar: {m: {at, done, part, manual}, e: {…}}, words: n }
+const TURN_GAP = 5 * 60000; // a longer pause between two answers is not counted as study time
+const logOf = (log, date) => log[date] || (log[date] = {});
+// one spoken or typed answer in an English session: adds the time since the previous one
+export function logEnglishTurn(log, s, now = Date.now()) {
+  const list = logOf(log, dayKey(s.at)).en || (logOf(log, dayKey(s.at)).en = []);
+  let e = list.find(x => x.id === s.id);
+  if (!e) { e = { id: s.id, at: s.at, title: s.title, emoji: s.emoji, kind: s.kind, ms: 0, last: s.at, turns: 0 }; list.push(e); }
+  e.ms += clamp(now - e.last, 0, TURN_GAP); e.last = now; e.turns++;
+  return e;
+}
+export function logEnglishPatch(log, s, patch) {
+  const e = (log[dayKey(s.at)]?.en || []).find(x => x.id === s.id); if (!e) return false;
+  for (const [k, v] of Object.entries(patch)) if (v !== undefined && v !== null) e[k] = v;
+  return true;
+}
+// a finished activity that is not a conversation (a sound check, an old session)
+export function logEnglishItem(log, item) {
+  const list = logOf(log, dayKey(item.at)).en || (logOf(log, dayKey(item.at)).en = []);
+  if (list.some(x => x.id === item.id)) return false;
+  list.push({ ms: 0, turns: 0, ...item }); list.sort((a, b) => a.at - b.at); return true;
+}
+export function logWords(log, date, n = 1) { const d = logOf(log, date); d.words = (d.words || 0) + n; }
+// rec = {at, done, part, manual}, or null to clear. A finished round is never replaced by an unfinished one.
+export function logAdhkar(log, date, period, rec) {
+  const d = logOf(log, date); const a = d.adhkar || (d.adhkar = {});
+  if (!rec) { delete a[period]; return; }
+  if (a[period]?.done && !rec.done) return;
+  a[period] = rec;
+}
+export function trimLog(log, keep = 400) { const keys = Object.keys(log).sort(); for (const k of keys.slice(0, Math.max(0, keys.length - keep))) delete log[k]; return log; }
+// everything about one day, ready for the table
+export function dayRow({ date, log, prayers, quran, now = new Date(), times = FALLBACK_TIMES }) {
+  const d = log[date] || {}; const q = quranDefaults(quran);
+  const k = (Number(q.ratio) || 1) / (Number(q.rate) || 1) / 60;
+  const cells = PRAYERS.map(p => ({ key: p.key, e: prayers[date]?.[p.key] || null, due: prayerDue(date, p.key, now, times) }));
+  const done = cells.filter(c => c.e && c.e.s !== 'missed');
+  const goal = q.goals?.[date] ?? (q.day?.key === date ? q.day.goal : null); const heard = q.log?.[date] || 0;
+  const en = d.en || []; const adhkar = { m: d.adhkar?.m || null, e: d.adhkar?.e || null };
+  return {
+    date, cells, due: cells.filter(c => c.due).length, logged: cells.filter(c => c.e).length, prayed: done.length,
+    ontime: done.filter(c => c.e.s === 'ontime').length, jamaah: done.filter(c => c.e.j).length, mosque: done.filter(c => c.e.m).length,
+    quranMin: heard * k, quranGoalMin: goal == null ? null : goal * k, quranOk: goal > 0 && heard >= goal * 0.98,
+    adhkar, en, enMin: en.reduce((n, x) => n + (x.ms || 0), 0) / 60000, words: d.words || 0,
+    any: cells.some(c => c.e) || heard > 0 || !!adhkar.m || !!adhkar.e || en.length > 0 || !!d.words,
+  };
+}
+export function logSummary(rows) {
+  const sum = (f) => rows.reduce((n, r) => n + f(r), 0);
+  const due = sum(r => r.due); const ontime = sum(r => r.ontime);
+  return {
+    days: rows.length, due, logged: sum(r => r.logged), ontime, pctOntime: due ? Math.round(ontime / due * 100) : 0, jamaah: sum(r => r.jamaah), mosque: sum(r => r.mosque),
+    quranMin: sum(r => r.quranMin), quranDays: rows.filter(r => r.quranMin >= 1).length,
+    adhkar: sum(r => (r.adhkar.m?.done ? 1 : 0) + (r.adhkar.e?.done ? 1 : 0)), adhkarOf: rows.length * 2,
+    enMin: sum(r => r.enMin), enDays: rows.filter(r => r.en.length || r.words).length, words: sum(r => r.words),
+  };
 }
